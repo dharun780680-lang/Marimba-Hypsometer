@@ -1925,6 +1925,17 @@
     hoveredBoiler: null,
     activeBoilingId: null,
     boilerBubbles: { A: [], B: [] },
+    // Level 1 introductory challenge configuration
+    level: 1,
+    dampenersEnabled: false,
+    sentriesEnabled: false,
+    tutorialSteps: {
+      movedStation: false,
+      playedMallet: false,
+      boiledTube: false,
+      measuredDelta: false,
+    },
+    levelComplete: false,
     // Main hypsometer measurement challenge state
     round: 1,
     score: 0,
@@ -2382,51 +2393,55 @@
 
     state.elapsed += dt;
 
-    // Sound decay & Sentry AI patrol / investigate / alert loop
+    // Sound decay & Sentry AI patrol / investigate / alert loop (disabled in Level 1)
     state.soundLevel = Math.max(0, state.soundLevel - dt * 16);
-    let anyAlert = false;
-    let anySuspicious = false;
-    for (const s of state.sentries) {
-      s.scanPhase += dt * (s.aiState === "alert" ? 4.2 : s.aiState === "suspicious" ? 2.6 : 1.2);
-      if (s.aiState === "patrol") {
-        s.t += s.dir * s.speed * dt;
-        if (s.t >= 0.86) {
-          s.t = 0.86;
-          s.dir = -1;
-        } else if (s.t <= 0.16) {
-          s.t = 0.16;
-          s.dir = 1;
-        }
-      } else if (s.aiState === "suspicious") {
-        anySuspicious = true;
-        s.t += (0.18 - s.t) * Math.min(1, dt * 1.4);
-        s.investigateTimer -= dt;
-        if (s.investigateTimer <= 0 && state.soundLevel < 40) {
-          s.aiState = "patrol";
-        }
-      } else if (s.aiState === "alert") {
-        anyAlert = true;
-        s.t += (0.14 - s.t) * Math.min(1, dt * 2.4);
-        s.investigateTimer -= dt;
-        if (s.investigateTimer <= 0 && state.soundLevel < 45) {
-          s.aiState = "suspicious";
-          s.investigateTimer = 2.0;
+    if (state.sentriesEnabled) {
+      let anyAlert = false;
+      let anySuspicious = false;
+      for (const s of state.sentries) {
+        s.scanPhase += dt * (s.aiState === "alert" ? 4.2 : s.aiState === "suspicious" ? 2.6 : 1.2);
+        if (s.aiState === "patrol") {
+          s.t += s.dir * s.speed * dt;
+          if (s.t >= 0.86) {
+            s.t = 0.86;
+            s.dir = -1;
+          } else if (s.t <= 0.16) {
+            s.t = 0.16;
+            s.dir = 1;
+          }
+        } else if (s.aiState === "suspicious") {
+          anySuspicious = true;
+          s.t += (0.18 - s.t) * Math.min(1, dt * 1.4);
+          s.investigateTimer -= dt;
+          if (s.investigateTimer <= 0 && state.soundLevel < 40) {
+            s.aiState = "patrol";
+          }
+        } else if (s.aiState === "alert") {
+          anyAlert = true;
+          s.t += (0.14 - s.t) * Math.min(1, dt * 2.4);
+          s.investigateTimer -= dt;
+          if (s.investigateTimer <= 0 && state.soundLevel < 45) {
+            s.aiState = "suspicious";
+            s.investigateTimer = 2.0;
+          }
         }
       }
-    }
 
-    if (anyAlert) {
-      state.alertMeter = Math.min(100, state.alertMeter + dt * 28);
-    } else if (anySuspicious) {
-      state.alertMeter = Math.min(100, state.alertMeter + dt * 8);
+      if (anyAlert) {
+        state.alertMeter = Math.min(100, state.alertMeter + dt * 28);
+      } else if (anySuspicious) {
+        state.alertMeter = Math.min(100, state.alertMeter + dt * 8);
+      } else {
+        state.alertMeter = Math.max(0, state.alertMeter - dt * 14);
+      }
+
+      if (state.alertMeter >= 100 && !state.gameOver) {
+        state.gameOver = true;
+        playMarimbaTone(130.81, 0.2, 0.28);
+        showHudNotice("DETECTED BY SENTRY! Press R or Enter to retry", "#f87171");
+      }
     } else {
-      state.alertMeter = Math.max(0, state.alertMeter - dt * 14);
-    }
-
-    if (state.alertMeter >= 100 && !state.gameOver) {
-      state.gameOver = true;
-      playMarimbaTone(130.81, 0.2, 0.28);
-      showHudNotice("DETECTED BY SENTRY! Press R or Enter to retry", "#f87171");
+      state.alertMeter = 0;
     }
 
     // Advance environmental percussion rhythm (BPM beat cycle)
@@ -2444,8 +2459,10 @@
     state.timingFlash = Math.max(0, state.timingFlash - dt * 2.2);
     state.dampenerClampFlash = Math.max(0, state.dampenerClampFlash - dt * 2.8);
 
-    // Update off-beat acoustic dampener hazard state
-    if (state.beatPhase >= 0.34 && state.beatPhase <= 0.66) {
+    // Update off-beat acoustic dampener hazard state (disabled in Level 1)
+    if (!state.dampenersEnabled) {
+      state.dampenerState = "safe";
+    } else if (state.beatPhase >= 0.34 && state.beatPhase <= 0.66) {
       state.dampenerState = "active";
     } else if (state.beatPhase >= 0.24 && state.beatPhase <= 0.76) {
       state.dampenerState = "warning";
@@ -2466,10 +2483,12 @@
       if (input.keyboard.wasPressed("KeyA") || input.keyboard.wasPressed("ArrowLeft")) {
         state.activeStationIndex = Math.max(0, state.activeStationIndex - 1);
         state.playerBob = 1;
+        state.tutorialSteps.movedStation = true;
       }
       if (input.keyboard.wasPressed("KeyD") || input.keyboard.wasPressed("ArrowRight")) {
         state.activeStationIndex = Math.min(2, state.activeStationIndex + 1);
         state.playerBob = 1;
+        state.tutorialSteps.movedStation = true;
       }
 
       const activeAnchor = getStationAnchor(layout, state.activeStationIndex);
@@ -2585,7 +2604,9 @@
         state.nodeElevations[id] = Math.min(100, state.nodeElevations[id] + boost);
       }
 
-      // Audio & HUD notification when crossing the boil threshold
+    if (state.level === 1 && !state.tutorialSteps.boiledTube && state.boilerHeat[id] > 42) {
+      state.tutorialSteps.boiledTube = true;
+    }
       const nowBoiling = state.boilerHeat[id] > 48;
       if (nowBoiling && !state.wasBoiling[id]) {
         playPressureCue(true);
@@ -3922,7 +3943,40 @@
       ctx.restore();
     }
 
-    // Top-right sound level & sentry alert meter
+    // Level 1 on-screen instructional checklist card
+    if (state.level === 1 && !state.gameOver && !state.paused) {
+      const gx = pad;
+      const gy = pad + 44;
+      const gw = 236;
+      const gh = 96;
+      ctx.fillStyle = "rgba(10, 12, 18, 0.84)";
+      ctx.strokeStyle = "rgba(217, 164, 91, 0.45)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(gx, gy, gw, gh, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#f1cf8a";
+      ctx.font = `700 10.5px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText("LEVEL 1 · INTRODUCTORY GUIDE", gx + 12, gy + 14);
+
+      const steps = [
+        { done: state.tutorialSteps.movedStation, text: "A/D: Switch mallet stations" },
+        { done: state.tutorialSteps.playedMallet, text: "W/S + Space: Pitch & strike" },
+        { done: state.tutorialSteps.boiledTube, text: "Hold Q/R: Boil barometric tube" },
+        { done: state.tutorialSteps.measuredDelta, text: "C / Click hub: Lock target Δ" },
+      ];
+      ctx.font = `500 10px ui-monospace, SFMono-Regular, monospace`;
+      steps.forEach((st, i) => {
+        ctx.fillStyle = st.done ? "#6ee7b7" : "rgba(243, 236, 226, 0.82)";
+        ctx.fillText(`${st.done ? "✓" : "○"} ${st.text}`, gx + 12, gy + 34 + i * 16);
+      });
+    }
+
+    // Top-right sound level & sentry alert meter (or Level 1 calm status pill)
     const meterW = 148;
     const meterX = w - meterW - pad;
     const meterY = pad;
@@ -4044,7 +4098,9 @@
     drawPlayerInteractionArea(layout);
     drawMalletStations(layout);
     drawMeasurementNetworkAndNodes(layout);
-    drawSentriesOnWalkway(layout);
+    if (state.sentriesEnabled) {
+      drawSentriesOnWalkway(layout);
+    }
     drawPlayerAvatarAndFeedback(layout);
     drawDynamicLanternGlows(layout);
     drawDynamicFrontAtmosphere(layout);
