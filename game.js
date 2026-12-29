@@ -1971,6 +1971,7 @@
     // Off-beat acoustic dampener hazard state
     dampenerState: "safe", // "safe" | "warning" | "active"
     dampenerClampFlash: 0,
+    dampenerTarget: "both", // "both" | "A" | "B" (unpredictable per measure in Level 2)
     // Sound-sensitive sentry AI state
     gameOver: false,
     soundLevel: 0, // 0-100
@@ -2025,7 +2026,8 @@
       state.lockProgress = Math.min(1, state.lockProgress + timing.lockBoost);
     }
 
-    if (state.dampenerState === "active") {
+    const targeted = state.dampenerTarget === "both" || state.dampenerTarget === id;
+    if (state.dampenerState === "active" && targeted) {
       state.dampenerClampFlash = 1;
       state.lockProgress = Math.max(0, state.lockProgress - 0.25);
       state.nodeElevations[id] = Math.max(0, Math.min(100, elev + (Math.random() > 0.5 ? 5 : -5)));
@@ -2279,6 +2281,9 @@
   function advanceRound() {
     state.round += 1;
     state.lockProgress = 0;
+    if (state.level >= 2) {
+      state.bpm = Math.min(120, 96 + (state.round - 1) * 6);
+    }
     const targets = [16, 20, 24, 28, 32, 36, 42, 48];
     let next = targets[Math.floor(Math.random() * targets.length)];
     if (next === state.targetDelta) {
@@ -2503,6 +2508,12 @@
       state.beatCount = currBeat;
       state.beatIndex = currBeat % 4;
       state.beatFlash = 1;
+      if (state.level >= 2 && state.beatIndex === 0) {
+        const patterns = ["both", "A", "B", "A", "both", "B"];
+        state.dampenerTarget = patterns[Math.floor(Math.random() * patterns.length)];
+      } else if (state.level < 2) {
+        state.dampenerTarget = "both";
+      }
       playPercussionBeat(state.beatIndex === 0);
     }
     state.beatFlash = Math.max(0, state.beatFlash - dt * 3.5);
@@ -3433,7 +3444,8 @@
       ctx.arc(node.stationX, ny, pulseR, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (state.dampenerState === "warning" || state.dampenerState === "active") {
+      const nodeTargeted = state.dampenerTarget === "both" || state.dampenerTarget === node.id;
+      if (nodeTargeted && (state.dampenerState === "warning" || state.dampenerState === "active")) {
         const isAct = state.dampenerState === "active";
         const dr = (isAct ? 25 + state.dampenerClampFlash * 6 : 29 + Math.sin(t * 20) * 2) * scale;
         ctx.save();
