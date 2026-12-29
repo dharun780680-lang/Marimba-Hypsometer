@@ -1979,8 +1979,9 @@
     lastNoiseX: 0,
     lastNoiseY: 0,
     sentries: [
-      { id: 1, t: 0.25, dir: 1, lane: -0.34, speed: 0.12, aiState: "patrol", investigateTimer: 0, scanPhase: 0 },
-      { id: 2, t: 0.72, dir: -1, lane: 0.34, speed: 0.1, aiState: "patrol", investigateTimer: 0, scanPhase: 2.1 },
+      { id: 1, t: 0.25, dir: 1, lane: -0.36, speed: 0.12, aiState: "patrol", investigateTimer: 0, scanPhase: 0 },
+      { id: 2, t: 0.72, dir: -1, lane: 0.36, speed: 0.1, aiState: "patrol", investigateTimer: 0, scanPhase: 2.1 },
+      { id: 3, t: 0.5, dir: 1, lane: 0.0, speed: 0.14, aiState: "patrol", investigateTimer: 0, scanPhase: 4.0 },
     ],
     // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
     activeStationIndex: 1,
@@ -2207,7 +2208,11 @@
     state.sentries[0].aiState = "patrol";
     state.sentries[1].t = 0.72;
     state.sentries[1].aiState = "patrol";
-    showHudNotice("LEVEL 2 · Dampeners & Sentries Online!", "#fbbf24");
+    if (state.sentries[2]) {
+      state.sentries[2].t = 0.5;
+      state.sentries[2].aiState = "patrol";
+    }
+    showHudNotice("LEVEL 2 · Dampeners & 3 Sentries Online!", "#fbbf24");
   }
 
   function resetGame() {
@@ -2374,6 +2379,9 @@
       state.checkFlash = 1;
       playMarimbaTone(196.0, 0.5, 0.22);
       const hint = err > 0 ? `TOO HIGH (+${absErr}m)` : `TOO LOW (-${absErr}m)`;
+      if (state.sentriesEnabled) {
+        addSoundNoise(28, layout ? layout.hub.x : 0, layout ? layout.hub.y : 0);
+      }
       if (layout) {
         addFeedback(layout.hub.x, layout.hub.y - 42 * layout.scale, `✗ ${hint}`, "#f87171");
         spawnParticles(layout.hub.x, layout.hub.y, 12, "#f87171", 90, 140);
