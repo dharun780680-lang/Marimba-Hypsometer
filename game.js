@@ -1943,6 +1943,10 @@
     streak: 0,
     lastTimingGrade: null, // "PERFECT" | "GOOD" | "OFF BEAT"
     timingFlash: 0,
+    // Particle & HUD toast notification effects
+    particles: [],
+    hudNotice: null, // { text, color, life }
+    wasBoiling: { A: false, B: false },
     // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
     activeStationIndex: 1,
     playerX: 0,
@@ -1989,6 +1993,8 @@
 
     playMarimbaTone(pitch.freq, id === "A" ? 0.85 : 1.15, 0.24);
     emitNetworkPulse(id);
+    spawnParticles(st.x, hy, 12, pitch.color, 95, 110);
+    spawnParticles(node.stationX, ny, 10, pitch.color, 80, 40);
     state.ripples.push({ x: st.x, y: hy, life: 1, isBar: true });
     state.ripples.push({ x: node.stationX, y: ny, life: 1, isBar: true });
     addFeedback(st.x, hy - 22 * L.scale, `♪ ${pitch.note} · ${timing.grade}`, timing.color);
@@ -2089,6 +2095,54 @@
     state.targetDelta = next;
   }
 
+  function spawnParticles(x, y, count, color, speed = 95, gravity = 120) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+      const spd = speed * (0.45 + Math.random() * 0.75);
+      state.particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 20,
+        r: 1.8 + Math.random() * 2.8,
+        color,
+        gravity,
+        life: 1,
+        decay: 1.15 + Math.random() * 0.8,
+      });
+    }
+  }
+
+  function showHudNotice(text, color = "#f1cf8a") {
+    state.hudNotice = { text, color, life: 1 };
+  }
+
+  function playPressureCue(rising = true) {
+    if (state.muted) return;
+    const ac = ensureAudioContext();
+    if (!ac) return;
+    const now = ac.currentTime;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.08, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    g.connect(ac.destination);
+
+    const osc = ac.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(rising ? 320 : 260, now);
+    osc.frequency.exponentialRampToValueAtTime(rising ? 520 : 180, now + 0.2);
+    osc.connect(g);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  function playSuccessFanfare() {
+    [523.25, 659.25, 783.99].forEach((freq, idx) => {
+      setTimeout(() => playMarimbaTone(freq, 1.25, 0.22), idx * 85);
+    });
+  }
+
   function submitMeasurementCheck() {
     const err = state.measuredDelta - state.targetDelta;
     const absErr = Math.abs(err);
@@ -2098,21 +2152,25 @@
       state.checkFlash = 1;
       emitNetworkPulse("A");
       emitNetworkPulse("B");
-      playMarimbaTone(523.25, 1.2, 0.22);
-      setTimeout(() => playMarimbaTone(659.25, 1.2, 0.2), 90);
+      playSuccessFanfare();
       if (layout) {
         addFeedback(layout.hub.x, layout.hub.y - 42 * layout.scale, `✓ EXACT! +100`, "#6ee7b7");
+        spawnParticles(layout.hub.x, layout.hub.y, 26, "#6ee7b7", 145, 90);
+        spawnParticles(layout.hub.x, layout.hub.y, 14, "#ffe09a", 110, 60);
         state.ripples.push({ x: layout.hub.x, y: layout.hub.y, life: 1, isBar: true });
       }
+      showHudNotice(`✓ MEASUREMENT LOCKED · ROUND ${state.round} COMPLETE (+100)`, "#6ee7b7");
       advanceRound();
     } else {
       state.checkResult = "incorrect";
       state.checkFlash = 1;
-      playMarimbaTone(196.0, 0.5, 0.2);
+      playMarimbaTone(196.0, 0.5, 0.22);
       const hint = err > 0 ? `TOO HIGH (+${absErr}m)` : `TOO LOW (-${absErr}m)`;
       if (layout) {
         addFeedback(layout.hub.x, layout.hub.y - 42 * layout.scale, `✗ ${hint}`, "#f87171");
+        spawnParticles(layout.hub.x, layout.hub.y, 12, "#f87171", 90, 140);
       }
+      showHudNotice(`✗ ADJUST PRESSURE · ${hint}`, "#f87171");
     }
   }
 
@@ -2128,6 +2186,30 @@
     }
     if (input.keyboard.wasPressed("KeyM")) {
       state.muted = !state.muted;
+    }
+
+    // Optional top-center HUD notification toast
+    if (state.hudNotice) {
+      ctx.save();
+      const alpha = Math.min(1, state.hudNotice.life * 2.2);
+      ctx.globalAlpha = alpha;
+      ctx.font = `700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      const tw = Math.min(w - pad * 2, ctx.measureText(state.hudNotice.text).width + 28);
+      const th = 30;
+      const tx = w * 0.5 - tw * 0.5;
+      const ty = pad + (1 - alpha) * -8;
+      ctx.fillStyle = "rgba(10, 12, 18, 0.9)";
+      ctx.strokeStyle = state.hudNotice.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(tx, ty, tw, th, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = state.hudNotice.color;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(state.hudNotice.text, w * 0.5, ty + th * 0.5, tw - 16);
+      ctx.restore();
     }
 
     if (state.paused) {
@@ -2281,6 +2363,18 @@
         state.nodeElevations[id] = Math.min(100, state.nodeElevations[id] + boost);
       }
 
+      // Audio & HUD notification when crossing the boil threshold
+      const nowBoiling = state.boilerHeat[id] > 48;
+      if (nowBoiling && !state.wasBoiling[id]) {
+        playPressureCue(true);
+        showHudNotice(`BOILER ${id} PRESSURIZING · ${state.boilerPressure[id].toFixed(1)} kPa`, id === "A" ? "#68d6e0" : "#f4ad52");
+        if (layout && layout.boilers) {
+          const b = layout.boilers.find((item) => item.id === id);
+          if (b) spawnParticles(b.tube.x, b.tube.topY - 6 * layout.scale, 10, "#e2f5ff", 55, -70);
+        }
+      }
+      state.wasBoiling[id] = nowBoiling;
+
       // Spawn rising boil bubbles when hot
       const bubbles = state.boilerBubbles[id];
       if (state.boilerHeat[id] > 32 && Math.random() < (state.boilerHeat[id] / 100) * 0.55) {
@@ -2413,6 +2507,26 @@
       state.feedbacks[i].y -= 24 * dt;
       if (state.feedbacks[i].life <= 0) {
         state.feedbacks.splice(i, 1);
+      }
+    }
+
+    // Update FX particles & HUD toast notification
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const p = state.particles[i];
+      p.life -= p.decay * dt;
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.985;
+      if (p.life <= 0) {
+        state.particles.splice(i, 1);
+      }
+    }
+
+    if (state.hudNotice) {
+      state.hudNotice.life -= dt * 0.45;
+      if (state.hudNotice.life <= 0) {
+        state.hudNotice = null;
       }
     }
 
@@ -3400,6 +3514,17 @@
   }
 
   function drawRipplesAndReticle() {
+    // Glowing effect particles (sparks, steam, celebration bursts)
+    ctx.save();
+    for (const p of state.particles) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
     for (const r of state.ripples) {
       const radius = 10 + (1 - r.life) * (r.isBar ? 78 : 52);
       ctx.strokeStyle = r.isBar
@@ -3452,6 +3577,30 @@
       pad,
       pad + 19
     );
+
+    // Optional top-center HUD notification toast
+    if (state.hudNotice) {
+      ctx.save();
+      const alpha = Math.min(1, state.hudNotice.life * 2.2);
+      ctx.globalAlpha = alpha;
+      ctx.font = `700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      const tw = Math.min(w - pad * 2, ctx.measureText(state.hudNotice.text).width + 28);
+      const th = 30;
+      const tx = w * 0.5 - tw * 0.5;
+      const ty = pad + (1 - alpha) * -8;
+      ctx.fillStyle = "rgba(10, 12, 18, 0.9)";
+      ctx.strokeStyle = state.hudNotice.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(tx, ty, tw, th, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = state.hudNotice.color;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(state.hudNotice.text, w * 0.5, ty + th * 0.5, tw - 16);
+      ctx.restore();
+    }
 
     if (state.paused) {
       ctx.fillStyle = "rgba(6, 7, 12, 0.42)";
