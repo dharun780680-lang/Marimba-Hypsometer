@@ -2184,6 +2184,23 @@
     }
   }
 
+  function startLevel2() {
+    state.level = 2;
+    state.levelComplete = false;
+    state.dampenersEnabled = true;
+    state.sentriesEnabled = true;
+    state.round = 1;
+    state.lockProgress = 0;
+    state.soundLevel = 0;
+    state.alertMeter = 0;
+    state.targetDelta = 28;
+    state.sentries[0].t = 0.25;
+    state.sentries[0].aiState = "patrol";
+    state.sentries[1].t = 0.72;
+    state.sentries[1].aiState = "patrol";
+    showHudNotice("LEVEL 2 · Dampeners & Sentries Online!", "#fbbf24");
+  }
+
   function resetGame() {
     state.gameOver = false;
     state.paused = false;
@@ -2328,7 +2345,18 @@
         state.ripples.push({ x: layout.hub.x, y: layout.hub.y, life: 1, isBar: true });
       }
       showHudNotice(`✓ MEASUREMENT LOCKED · ROUND ${state.round} COMPLETE (+100)`, "#6ee7b7");
-      advanceRound();
+      if (state.level === 1 && !state.levelComplete) {
+        state.tutorialSteps.measuredDelta = true;
+        state.levelComplete = true;
+        playSuccessFanfare();
+        if (layout) {
+          spawnParticles(layout.cx, layout.h * 0.45, 34, "#6ee7b7", 170, 80);
+          spawnParticles(layout.cx, layout.h * 0.45, 24, "#ffe09a", 150, 70);
+        }
+        showHudNotice("★ LEVEL 1 COMPLETE! Click Continue for Level 2", "#6ee7b7");
+      } else {
+        advanceRound();
+      }
     } else {
       state.checkResult = "incorrect";
       state.checkFlash = 1;
@@ -2378,6 +2406,21 @@
       ctx.textBaseline = "middle";
       ctx.fillText(state.hudNotice.text, w * 0.5, ty + th * 0.5, tw - 16);
       ctx.restore();
+    }
+
+    if (state.levelComplete && !state.gameOver) {
+      if (input.keyboard.wasPressed("Enter") || input.keyboard.wasPressed("Space")) {
+        startLevel2();
+      } else if (input.mouse.wasPressed(0)) {
+        const bw = 220;
+        const bh = 42;
+        const bx = viewport.width * 0.5 - bw * 0.5;
+        const by = viewport.height * 0.56;
+        if (input.mouse.x >= bx && input.mouse.x <= bx + bw && input.mouse.y >= by && input.mouse.y <= by + bh) {
+          startLevel2();
+        }
+      }
+      return;
     }
 
     if (state.gameOver) {
@@ -4005,7 +4048,42 @@
     ctx.fillStyle = state.alertMeter > 60 ? "#f87171" : state.alertMeter > 25 ? "#fbbf24" : "#6ee7b7";
     ctx.fillRect(meterX + 76, meterY + 27, 62 * (state.alertMeter / 100), 6);
 
-    if (state.gameOver) {
+    if (state.levelComplete && !state.gameOver) {
+      ctx.fillStyle = "rgba(8, 16, 16, 0.78)";
+      ctx.fillRect(0, 0, w, h);
+      const pulse = 1 + Math.sin(state.elapsed * 4) * 0.04;
+      ctx.save();
+      ctx.translate(w * 0.5, h * 0.41);
+      ctx.scale(pulse, pulse);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#6ee7b7";
+      ctx.font = `800 36px system-ui, -apple-system, sans-serif`;
+      ctx.fillText("LEVEL 1 COMPLETE!", 0, 0);
+      ctx.restore();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = PALETTE.cream;
+      ctx.font = `500 15px system-ui, -apple-system, sans-serif`;
+      ctx.fillText(`Both hypsometer nodes calibrated  ·  Score: ${state.score}`, w * 0.5, h * 0.49);
+
+      // Interactive Continue to Level 2 button
+      const bw = 220;
+      const bh = 42;
+      const bx = w * 0.5 - bw * 0.5;
+      const by = h * 0.56;
+      ctx.fillStyle = "#144038";
+      ctx.strokeStyle = "#6ee7b7";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#ecfdf5";
+      ctx.font = `700 14px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText("CONTINUE TO LEVEL 2 →", w * 0.5, by + bh * 0.5);
+    } else if (state.gameOver) {
       ctx.fillStyle = "rgba(18, 6, 8, 0.76)";
       ctx.fillRect(0, 0, w, h);
       ctx.textAlign = "center";
