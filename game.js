@@ -1947,6 +1947,9 @@
     particles: [],
     hudNotice: null, // { text, color, life }
     wasBoiling: { A: false, B: false },
+    // Off-beat acoustic dampener hazard state
+    dampenerState: "safe", // "safe" | "warning" | "active"
+    dampenerClampFlash: 0,
     // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
     activeStationIndex: 1,
     playerX: 0,
@@ -1989,6 +1992,18 @@
     state.score += timing.bonus;
     if (timing.lockBoost > 0 && Math.abs(state.measuredDelta - state.targetDelta) <= 8) {
       state.lockProgress = Math.min(1, state.lockProgress + timing.lockBoost);
+    }
+
+    if (state.dampenerState === "active") {
+      state.dampenerClampFlash = 1;
+      state.lockProgress = Math.max(0, state.lockProgress - 0.25);
+      state.nodeElevations[id] = Math.max(0, Math.min(100, elev + (Math.random() > 0.5 ? 5 : -5)));
+      playMarimbaTone(140.0, 0.25, 0.22);
+      spawnParticles(node.stationX, ny, 14, "#f87171", 110, 120);
+      showHudNotice("⚠ DAMPENED! Strike on the green SAFE beat", "#f87171");
+      addFeedback(st.x, hy - 22 * L.scale, "⚠ DAMPENED!", "#f87171");
+      state.malletStrikes[id] = 0.55;
+      return;
     }
 
     playMarimbaTone(pitch.freq, id === "A" ? 0.85 : 1.15, 0.24);
@@ -2231,6 +2246,16 @@
     }
     state.beatFlash = Math.max(0, state.beatFlash - dt * 3.5);
     state.timingFlash = Math.max(0, state.timingFlash - dt * 2.2);
+    state.dampenerClampFlash = Math.max(0, state.dampenerClampFlash - dt * 2.8);
+
+    // Update off-beat acoustic dampener hazard state
+    if (state.beatPhase >= 0.34 && state.beatPhase <= 0.66) {
+      state.dampenerState = "active";
+    } else if (state.beatPhase >= 0.24 && state.beatPhase <= 0.76) {
+      state.dampenerState = "warning";
+    } else {
+      state.dampenerState = "safe";
+    }
 
     // Smoothly initialize & move player avatar between stations
     if (layout) {
@@ -3092,23 +3117,40 @@
     ctx.lineTo(trackX + trackW, trackY);
     ctx.stroke();
 
-    // Center timing sweet-spot zone
-    ctx.fillStyle = inPerfect ? "rgba(110, 231, 183, 0.55)" : "rgba(110, 231, 183, 0.25)";
-    ctx.fillRect(trackX + trackW * 0.36, trackY - 5 * scale, trackW * 0.28, 10 * scale);
+    // Center timing sweet-spot zone (SAFE) + flanking UNSAFE dampener zones
+    ctx.fillStyle = "rgba(248, 113, 113, 0.35)";
+    ctx.fillRect(trackX, trackY - 5 * scale, trackW * 0.32, 10 * scale);
+    ctx.fillRect(trackX + trackW * 0.68, trackY - 5 * scale, trackW * 0.32, 10 * scale);
+    ctx.fillStyle = inPerfect ? "rgba(110, 231, 183, 0.65)" : "rgba(110, 231, 183, 0.3)";
+    ctx.fillRect(trackX + trackW * 0.34, trackY - 5 * scale, trackW * 0.32, 10 * scale);
 
     // Beat marker gliding toward sweet spot
     const normPhase = ((state.beatPhase + 0.5) % 1);
     const markerX = trackX + normPhase * trackW;
-    ctx.fillStyle = inPerfect ? "#6ee7b7" : "#f4ad52";
+    ctx.fillStyle =
+      state.dampenerState === "active"
+        ? "#f87171"
+        : state.dampenerState === "warning"
+        ? "#fbbf24"
+        : "#6ee7b7";
     ctx.beginPath();
     ctx.arc(markerX, trackY, 3.8 * scale, 0, Math.PI * 2);
     ctx.fill();
 
-    // Streak readout
+    // Streak & safe/unsafe indicator readout
     ctx.textAlign = "right";
-    ctx.fillStyle = state.streak > 0 ? "#86efac" : "rgba(243, 236, 226, 0.6)";
-    ctx.font = `700 ${Math.max(8, Math.round(9 * scale))}px ui-monospace, SFMono-Regular, monospace`;
-    ctx.fillText(`x${state.streak}`, rx + rW - 10 * scale, trackY + 0.5);
+    ctx.fillStyle =
+      state.dampenerState === "active"
+        ? "#f87171"
+        : state.dampenerState === "warning"
+        ? "#fbbf24"
+        : "#86efac";
+    ctx.font = `700 ${Math.max(8, Math.round(8.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillText(
+      state.dampenerState === "active" ? "UNSAFE" : `SAFE x${state.streak}`,
+      rx + rW - 10 * scale,
+      trackY + 0.5
+    );
 
     // Draw the two hypsometer node cores & elevation indicator tags
     for (const node of nodes) {
@@ -3116,12 +3158,32 @@
       const ny = node.id === "A" ? ay : by;
       const pulseR = (17 + Math.sin(t * 2.6 + (node.id === "A" ? 0 : 1.4)) * 2 + state.networkPulse * 5) * scale;
 
-      // Outer luminous ring
+      // Outer luminous ring + off-beat acoustic dampener hazard ring
       ctx.strokeStyle = synced ? "rgba(110, 231, 183, 0.55)" : `${node.color}88`;
       ctx.lineWidth = 1.8 * scale;
       ctx.beginPath();
       ctx.arc(node.stationX, ny, pulseR, 0, Math.PI * 2);
       ctx.stroke();
+
+      if (state.dampenerState === "warning" || state.dampenerState === "active") {
+        const isAct = state.dampenerState === "active";
+        const dr = (isAct ? 25 + state.dampenerClampFlash * 6 : 29 + Math.sin(t * 20) * 2) * scale;
+        ctx.save();
+        ctx.strokeStyle = isAct ? "rgba(248, 113, 113, 0.92)" : "rgba(251, 191, 36, 0.85)";
+        ctx.lineWidth = (isAct ? 3.2 : 2) * scale;
+        ctx.setLineDash(isAct ? [] : [6 * scale, 5 * scale]);
+        ctx.beginPath();
+        ctx.arc(node.stationX, ny, dr, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (isAct) {
+          ctx.fillStyle = "rgba(248, 113, 113, 0.16)";
+          ctx.beginPath();
+          ctx.arc(node.stationX, ny, dr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
 
       // Solid brass node housing
       ctx.fillStyle = "#14131a";
