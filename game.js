@@ -1934,6 +1934,15 @@
     checkFlash: 0,
     checkResult: null, // "correct" | "incorrect" | null
     hubHovered: false,
+    // Rhythm-based timing system (96 BPM environmental percussion pulse)
+    bpm: 96,
+    beatPhase: 0,
+    beatIndex: 0,
+    beatCount: 0,
+    beatFlash: 0,
+    streak: 0,
+    lastTimingGrade: null, // "PERFECT" | "GOOD" | "OFF BEAT"
+    timingFlash: 0,
     // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
     activeStationIndex: 1,
     playerX: 0,
@@ -1967,17 +1976,22 @@
     const st = id === "A" ? L.malletStations[0] : L.malletStations[1];
     const ny = getNodeY(node, elev);
     const hy = getStationHandleY(st, elev);
+    const timing = evaluateTimingWindow();
 
     state.malletStrikes[id] = 1;
     state.lastPitchIndex[id] = pitch.index;
     const barIdx = getBarIndexForPitch(pitch.index);
     state.barEnergies[barIdx] = Math.max(state.barEnergies[barIdx], 0.9);
+    state.score += timing.bonus;
+    if (timing.lockBoost > 0 && Math.abs(state.measuredDelta - state.targetDelta) <= 8) {
+      state.lockProgress = Math.min(1, state.lockProgress + timing.lockBoost);
+    }
 
     playMarimbaTone(pitch.freq, id === "A" ? 0.85 : 1.15, 0.24);
     emitNetworkPulse(id);
     state.ripples.push({ x: st.x, y: hy, life: 1, isBar: true });
     state.ripples.push({ x: node.stationX, y: ny, life: 1, isBar: true });
-    addFeedback(st.x, hy - 22 * L.scale, `♪ ${pitch.note} · ${Math.round(pitch.freq)}Hz`, pitch.color);
+    addFeedback(st.x, hy - 22 * L.scale, `♪ ${pitch.note} · ${timing.grade}`, timing.color);
   }
 
   function triggerStationInteraction(L, idx) {
@@ -2022,6 +2036,46 @@
       progress: 0,
       speed: 0.95,
     });
+  }
+
+  function playPercussionBeat(isDownbeat) {
+    if (state.muted) return;
+    const ac = ensureAudioContext();
+    if (!ac) return;
+    const now = ac.currentTime;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(isDownbeat ? 0.14 : 0.06, now + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + (isDownbeat ? 0.18 : 0.08));
+    g.connect(ac.destination);
+
+    const osc = ac.createOscillator();
+    osc.type = isDownbeat ? "sine" : "triangle";
+    osc.frequency.setValueAtTime(isDownbeat ? 110 : 280, now);
+    osc.frequency.exponentialRampToValueAtTime(isDownbeat ? 62 : 180, now + 0.09);
+    osc.connect(g);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  function evaluateTimingWindow() {
+    const dist = Math.min(state.beatPhase, 1 - state.beatPhase);
+    if (dist <= 0.14) {
+      state.streak += 1;
+      state.lastTimingGrade = "PERFECT";
+      state.timingFlash = 1;
+      return { grade: "PERFECT", color: "#6ee7b7", bonus: 50, lockBoost: 0.35 };
+    }
+    if (dist <= 0.28) {
+      state.streak += 1;
+      state.lastTimingGrade = "GOOD";
+      state.timingFlash = 0.85;
+      return { grade: "GOOD", color: "#f1cf8a", bonus: 20, lockBoost: 0.18 };
+    }
+    state.streak = 0;
+    state.lastTimingGrade = "OFF BEAT";
+    state.timingFlash = 0.7;
+    return { grade: "OFF BEAT", color: "#f87171", bonus: 0, lockBoost: 0 };
   }
 
   function advanceRound() {
@@ -2081,6 +2135,20 @@
     }
 
     state.elapsed += dt;
+
+    // Advance environmental percussion rhythm (BPM beat cycle)
+    const prevBeat = Math.floor(state.elapsed * (state.bpm / 60) - dt * (state.bpm / 60));
+    const currBeatFloat = state.elapsed * (state.bpm / 60);
+    const currBeat = Math.floor(currBeatFloat);
+    state.beatPhase = currBeatFloat - currBeat;
+    if (currBeat > prevBeat) {
+      state.beatCount = currBeat;
+      state.beatIndex = currBeat % 4;
+      state.beatFlash = 1;
+      playPercussionBeat(state.beatIndex === 0);
+    }
+    state.beatFlash = Math.max(0, state.beatFlash - dt * 3.5);
+    state.timingFlash = Math.max(0, state.timingFlash - dt * 2.2);
 
     // Smoothly initialize & move player avatar between stations
     if (layout) {
@@ -2866,6 +2934,67 @@
     ctx.beginPath();
     ctx.roundRect(barX, barY, barW * fillRatio, barH, 4 * scale);
     ctx.fill();
+
+    // Compact environmental rhythm bar & timing window indicator below hub
+    const rW = 196 * scale;
+    const rH = 26 * scale;
+    const rx = hx - rW * 0.5;
+    const ry = hub.y + hubH * 0.5 + 8 * scale;
+    const distToBeat = Math.min(state.beatPhase, 1 - state.beatPhase);
+    const inPerfect = distToBeat <= 0.14;
+
+    ctx.fillStyle = "rgba(10, 12, 18, 0.84)";
+    ctx.strokeStyle = inPerfect ? "rgba(110, 231, 183, 0.85)" : "rgba(217, 164, 91, 0.4)";
+    ctx.lineWidth = 1.2 * scale;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, rW, rH, 7 * scale);
+    ctx.fill();
+    ctx.stroke();
+
+    // 4 beat pulse dots
+    for (let i = 0; i < 4; i++) {
+      const bx = rx + 20 * scale + i * 16 * scale;
+      const by = ry + rH * 0.5;
+      const active = i === state.beatIndex;
+      const r = (active ? 4.8 + state.beatFlash * 2 : 3.2) * scale;
+      ctx.fillStyle = active
+        ? i === 0
+          ? "#6ee7b7"
+          : "#ffe09a"
+        : "rgba(243, 236, 226, 0.22)";
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Sweeping timing needle + center sweet spot
+    const trackX = rx + 88 * scale;
+    const trackW = rW - 142 * scale;
+    const trackY = ry + rH * 0.5;
+    ctx.strokeStyle = "rgba(255,255,255,0.18)";
+    ctx.lineWidth = 2 * scale;
+    ctx.beginPath();
+    ctx.moveTo(trackX, trackY);
+    ctx.lineTo(trackX + trackW, trackY);
+    ctx.stroke();
+
+    // Center timing sweet-spot zone
+    ctx.fillStyle = inPerfect ? "rgba(110, 231, 183, 0.55)" : "rgba(110, 231, 183, 0.25)";
+    ctx.fillRect(trackX + trackW * 0.36, trackY - 5 * scale, trackW * 0.28, 10 * scale);
+
+    // Beat marker gliding toward sweet spot
+    const normPhase = ((state.beatPhase + 0.5) % 1);
+    const markerX = trackX + normPhase * trackW;
+    ctx.fillStyle = inPerfect ? "#6ee7b7" : "#f4ad52";
+    ctx.beginPath();
+    ctx.arc(markerX, trackY, 3.8 * scale, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Streak readout
+    ctx.textAlign = "right";
+    ctx.fillStyle = state.streak > 0 ? "#86efac" : "rgba(243, 236, 226, 0.6)";
+    ctx.font = `700 ${Math.max(8, Math.round(9 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillText(`x${state.streak}`, rx + rW - 10 * scale, trackY + 0.5);
 
     // Draw the two hypsometer node cores & elevation indicator tags
     for (const node of nodes) {
