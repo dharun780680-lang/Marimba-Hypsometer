@@ -1943,6 +1943,9 @@
     streak: 0,
     lastTimingGrade: null, // "PERFECT" | "GOOD" | "OFF BEAT"
     timingFlash: 0,
+    // Collision detection state
+    playerInSentryCone: false,
+    nearInteractiveId: null,
     // Particle & HUD toast notification effects
     particles: [],
     hudNotice: null, // { text, color, life }
@@ -2060,6 +2063,93 @@
   function getStationHandleY(station, elev) {
     const t = Math.max(0, Math.min(1, elev / 100));
     return station.bottomY - t * (station.bottomY - station.topY);
+  }
+
+  function pointInTriangle(px, py, ax, ay, bx, by, cx, cy) {
+    const v0x = cx - ax;
+    const v0y = cy - ay;
+    const v1x = bx - ax;
+    const v1y = by - ay;
+    const v2x = px - ax;
+    const v2y = py - ay;
+    const dot00 = v0x * v0x + v0y * v0y;
+    const dot01 = v0x * v1x + v0y * v1y;
+    const dot02 = v0x * v2x + v0y * v2y;
+    const dot11 = v1x * v1x + v1y * v1y;
+    const dot12 = v1x * v2x + v1y * v2y;
+    const denom = dot00 * dot11 - dot01 * dot01;
+    if (Math.abs(denom) < 1e-6) return false;
+    const inv = 1 / denom;
+    const u = (dot11 * dot02 - dot01 * dot12) * inv;
+    const v = (dot00 * dot12 - dot01 * dot02) * inv;
+    return u >= 0 && v >= 0 && u + v <= 1;
+  }
+
+  function resolveCollisions(L, dt) {
+    const r = 12 * L.scale;
+
+    // 1. Clamp player inside the solid wooden stage platform bounds
+    const minX = L.cx - L.stageWidth * 0.46 + r;
+    const maxX = L.cx + L.stageWidth * 0.46 - r;
+    const minY = L.stageTopY + r;
+    const maxY = L.stageFrontY + 62 * L.scale - r;
+    state.playerX = Math.max(minX, Math.min(maxX, state.playerX));
+    state.playerY = Math.max(minY, Math.min(maxY, state.playerY));
+
+    // 2. Prevent clipping through solid vertical measurement shaft bases
+    for (const shaft of L.shafts) {
+      if (shaft.tier !== "inner") continue;
+      const sx1 = shaft.x - r;
+      const sx2 = shaft.x + shaft.w + r;
+      const sy1 = shaft.y;
+      const sy2 = shaft.y + shaft.h + r;
+      if (state.playerX > sx1 && state.playerX < sx2 && state.playerY > sy1 && state.playerY < sy2) {
+        const pushLeft = state.playerX - sx1;
+        const pushRight = sx2 - state.playerX;
+        state.playerX = pushLeft < pushRight ? sx1 : sx2;
+      }
+    }
+
+    // 3. Detect nearest interactive object within reach
+    state.nearInteractiveId = null;
+    let bestDist = 72 * L.scale;
+    for (const st of L.malletStations) {
+      const hy = getStationHandleY(st, state.displayElevations[st.id]);
+      const d = Math.hypot(state.playerX - st.x, state.playerY - hy);
+      if (d < bestDist) {
+        bestDist = d;
+        state.nearInteractiveId = `MALLET ${st.id}`;
+      }
+    }
+
+    // 4. Sentry detection-cone collision check
+    state.playerInSentryCone = false;
+    for (const s of state.sentries) {
+      const p = Math.pow(s.t, 1.32);
+      const y = L.walkwayTopY + (L.walkwayBottomY - L.walkwayTopY) * p;
+      const hw = L.walkwayTopHalf + (L.walkwayBottomHalf - L.walkwayTopHalf) * p;
+      const x = L.cx + s.lane * hw;
+      const gs = (0.72 + p * 0.56) * L.scale;
+      const sweep = Math.sin(s.scanPhase) * 18 * gs;
+
+      if (
+        pointInTriangle(
+          state.playerX,
+          state.playerY,
+          x,
+          y - 28 * gs,
+          x - 36 * gs + sweep,
+          y - 92 * gs,
+          x + 36 * gs + sweep,
+          y - 92 * gs
+        )
+      ) {
+        state.playerInSentryCone = true;
+        s.aiState = "alert";
+        s.investigateTimer = 2.6;
+        state.alertMeter = Math.min(100, state.alertMeter + dt * 24);
+      }
+    }
   }
 
   function addSoundNoise(amount, x, y) {
@@ -2386,6 +2476,7 @@
       const followRate = 1 - Math.exp(-10 * dt);
       state.playerX += (activeAnchor.x - state.playerX) * followRate;
       state.playerY += (activeAnchor.y - state.playerY) * followRate;
+      resolveCollisions(layout, dt);
 
       // Keyboard elevation adjustment for the active station
       const adjustSpeed = 42;
@@ -3634,7 +3725,11 @@
     ctx.save();
     ctx.translate(px, py);
     const r = (9 + state.interactFlash * 3) * scale;
-    ctx.fillStyle = state.interactFlash > 0.2 ? "#fff4cf" : "#f1cf8a";
+    ctx.fillStyle = state.playerInSentryCone
+      ? "#f87171"
+      : state.interactFlash > 0.2
+      ? "#fff4cf"
+      : "#f1cf8a";
     ctx.strokeStyle = "#18120e";
     ctx.lineWidth = 2 * scale;
     ctx.beginPath();
