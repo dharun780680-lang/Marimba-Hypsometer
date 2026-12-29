@@ -2054,6 +2054,7 @@
 
   function triggerStationInteraction(L, idx) {
     state.interactFlash = 1;
+    state.tutorialSteps.playedMallet = true;
     const anchor = getStationAnchor(L, idx);
     if (idx === 0) {
       activateMallet(L, "A");
@@ -2219,19 +2220,31 @@
   function resetGame() {
     state.gameOver = false;
     state.paused = false;
+    state.levelComplete = false;
     state.round = 1;
     state.score = 0;
     state.streak = 0;
+    state.bpm = 96;
+    state.dampenerTarget = "both";
+    state.dampenerState = "safe";
     state.lockProgress = 0;
     state.soundLevel = 0;
     state.alertMeter = 0;
     state.nodeElevations = { A: 38, B: 66 };
+    state.displayElevations = { A: 38, B: 66 };
     state.boilerHeat = { A: 28, B: 34 };
     state.boilerPressure = { A: 98.4, B: 99.1 };
     state.sentries[0].t = 0.25;
     state.sentries[0].aiState = "patrol";
     state.sentries[1].t = 0.72;
     state.sentries[1].aiState = "patrol";
+    if (state.sentries[2]) {
+      state.sentries[2].t = 0.5;
+      state.sentries[2].aiState = "patrol";
+    }
+    state.particles.length = 0;
+    state.ripples.length = 0;
+    state.networkPulses.length = 0;
     showHudNotice("RESET · Stay quiet and sync with the beat", "#f1cf8a");
   }
 
