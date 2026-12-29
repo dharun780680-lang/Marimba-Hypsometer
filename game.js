@@ -298,6 +298,65 @@
       },
     };
 
+    // Gameplay nodes anchored to the two inner vertical shafts
+    const nodeA = {
+      id: "A",
+      label: "NODE A",
+      shaft: shafts[1],
+      stationX: shafts[1].x + shafts[1].w * 0.5,
+      railTop: shafts[1].y + 28 * scale,
+      railBottom: shafts[1].y + shafts[1].h - 28 * scale,
+      color: "#68d6e0",
+      accent: "#9ff3fa",
+    };
+
+    const nodeB = {
+      id: "B",
+      label: "NODE B",
+      shaft: shafts[2],
+      stationX: shafts[2].x + shafts[2].w * 0.5,
+      railTop: shafts[2].y + 28 * scale,
+      railBottom: shafts[2].y + shafts[2].h - 28 * scale,
+      color: "#f4ad52",
+      accent: "#ffe09a",
+    };
+
+    // Adjustable mallet stations mounted beside the outer edges of the marimba platform
+    const stationHalfH = 72 * scale;
+    const stationMidY = stageCenterY - 26 * scale;
+    const malletStations = [
+      {
+        id: "A",
+        label: "MALLET A",
+        x: marimbaDeckLeft - 46 * scale,
+        topY: stationMidY - stationHalfH,
+        bottomY: stationMidY + stationHalfH,
+        w: 22 * scale,
+        color: nodeA.color,
+        keysHint: "W / S",
+      },
+      {
+        id: "B",
+        label: "MALLET B",
+        x: marimbaDeckLeft + marimbaWidth + 46 * scale,
+        topY: stationMidY - stationHalfH,
+        bottomY: stationMidY + stationHalfH,
+        w: 22 * scale,
+        color: nodeB.color,
+        keysHint: "↑ / ↓",
+      },
+    ];
+
+    // Clearly visible central player interaction area covering the marimba & upper stage entry
+    const interactionArea = {
+      x: marimbaDeckLeft - 18 * scale,
+      y: marimbaCenterY - 48 * scale,
+      w: marimbaWidth + 36 * scale,
+      h: stageFrontY - (marimbaCenterY - 48 * scale) + 4 * scale,
+      cx,
+      cy: marimbaCenterY + 6 * scale,
+    };
+
     return {
       w,
       h,
@@ -316,6 +375,13 @@
       walkwayBottomHalf,
       shafts,
       tubes,
+      nodes: [nodeA, nodeB],
+      malletStations,
+      interactionArea,
+      hub: {
+        x: cx,
+        y: Math.max(88 * scale, nodeA.railTop + 34 * scale),
+      },
       marimba: {
         cx,
         centerY: marimbaCenterY,
@@ -1751,7 +1817,33 @@
     hoveredBarIndex: -1,
     barEnergies: new Array(CONFIG.marimbaBarCount).fill(0),
     ripples: [],
+    // Gameplay layout state: two hypsometer nodes (0-100m) & network pulse
+    nodeElevations: { A: 38, B: 66 },
+    targetElevation: 52,
+    draggingStation: null,
+    hoveredStation: null,
+    networkPulse: 0,
+    networkPulses: [],
   };
+
+  function getNodeY(node, elev) {
+    const t = Math.max(0, Math.min(1, elev / 100));
+    return node.railBottom - t * (node.railBottom - node.railTop);
+  }
+
+  function getStationHandleY(station, elev) {
+    const t = Math.max(0, Math.min(1, elev / 100));
+    return station.bottomY - t * (station.bottomY - station.topY);
+  }
+
+  function emitNetworkPulse(fromId) {
+    state.networkPulse = 1;
+    state.networkPulses.push({
+      from: fromId,
+      progress: 0,
+      speed: 0.95,
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // Update & Dynamic Rendering
@@ -1770,9 +1862,70 @@
 
     state.elapsed += dt;
 
+    // Keyboard controls for adjustable mallet stations
+    const adjustSpeed = 42;
+    if (input.keyboard.isDown("KeyW")) {
+      state.nodeElevations.A = Math.min(100, state.nodeElevations.A + adjustSpeed * dt);
+    }
+    if (input.keyboard.isDown("KeyS")) {
+      state.nodeElevations.A = Math.max(0, state.nodeElevations.A - adjustSpeed * dt);
+    }
+    if (input.keyboard.isDown("ArrowUp")) {
+      state.nodeElevations.B = Math.min(100, state.nodeElevations.B + adjustSpeed * dt);
+    }
+    if (input.keyboard.isDown("ArrowDown")) {
+      state.nodeElevations.B = Math.max(0, state.nodeElevations.B - adjustSpeed * dt);
+    }
+
+    // Spacebar sends a calibration pulse through the measurement network
+    if (input.keyboard.wasPressed("Space")) {
+      emitNetworkPulse("A");
+      emitNetworkPulse("B");
+      if (layout) {
+        state.ripples.push({
+          x: layout.interactionArea.cx,
+          y: layout.interactionArea.cy,
+          life: 1,
+          isBar: true,
+        });
+      }
+    }
+
+    // Hover & drag detection for adjustable mallet stations
+    state.hoveredStation = null;
+    if (layout && input.mouse.inside) {
+      for (const st of layout.malletStations) {
+        const hitPad = 24 * layout.scale;
+        if (
+          input.mouse.x >= st.x - hitPad &&
+          input.mouse.x <= st.x + hitPad &&
+          input.mouse.y >= st.topY - hitPad * 0.6 &&
+          input.mouse.y <= st.bottomY + hitPad * 0.6
+        ) {
+          state.hoveredStation = st.id;
+          break;
+        }
+      }
+    }
+
+    if (input.mouse.wasPressed(0) && state.hoveredStation) {
+      state.draggingStation = state.hoveredStation;
+    }
+    if (!input.mouse.isDown(0)) {
+      state.draggingStation = null;
+    }
+
+    if (state.draggingStation && layout) {
+      const st = layout.malletStations.find((s) => s.id === state.draggingStation);
+      if (st) {
+        const t = (st.bottomY - input.mouse.y) / Math.max(1, st.bottomY - st.topY);
+        state.nodeElevations[st.id] = Math.round(Math.max(0, Math.min(100, t * 100)) * 10) / 10;
+      }
+    }
+
     // Detect marimba bar hover for tactile visual response
     state.hoveredBarIndex = -1;
-    if (input.mouse.inside && layout) {
+    if (input.mouse.inside && layout && !state.draggingStation) {
       for (const bar of layout.marimba.bars) {
         if (
           input.mouse.x >= bar.x - 2 &&
@@ -1786,15 +1939,24 @@
       }
     }
 
-    // Decay bar resonance energies
+    // Decay bar resonance energies & network pulse
     for (let i = 0; i < state.barEnergies.length; i++) {
       state.barEnergies[i] = Math.max(0, state.barEnergies[i] - dt * 2.1);
     }
+    state.networkPulse = Math.max(0, state.networkPulse - dt * 1.4);
+
+    for (let i = state.networkPulses.length - 1; i >= 0; i--) {
+      state.networkPulses[i].progress += state.networkPulses[i].speed * dt;
+      if (state.networkPulses[i].progress >= 1) {
+        state.networkPulses.splice(i, 1);
+      }
+    }
 
     // Acoustic ripple on click
-    if (input.mouse.wasPressed(0)) {
+    if (input.mouse.wasPressed(0) && !state.draggingStation) {
       if (state.hoveredBarIndex >= 0) {
         state.barEnergies[state.hoveredBarIndex] = 1;
+        emitNetworkPulse(state.hoveredBarIndex < CONFIG.marimbaBarCount / 2 ? "A" : "B");
       }
       state.ripples.push({
         x: input.mouse.x,
@@ -1980,7 +2142,6 @@
   function drawDynamicMeasurementShafts(L) {
     const t = state.elapsed;
     const { scale } = L;
-    const mouseElevation = input.mouse.inside ? 1 - input.mouse.y / Math.max(1, L.h) : 0.55;
 
     for (const shaft of L.shafts) {
       const pad = Math.max(4, shaft.w * 0.14);
@@ -1989,9 +2150,13 @@
       const iy = shaft.y + 16 * scale;
       const ih = shaft.h - 32 * scale;
 
-      const wave = Math.sin(t * 0.72 + shaft.basePhase) * 0.14;
-      const target = shaft.tier === "inner" ? mouseElevation * 0.72 + 0.14 + wave * 0.4 : 0.52 + wave;
-      const level = Math.max(0.1, Math.min(0.92, target));
+      let level;
+      if (shaft.tier === "inner") {
+        const nodeId = shaft.side < 0 ? "A" : "B";
+        level = Math.max(0, Math.min(1, state.nodeElevations[nodeId] / 100));
+      } else {
+        level = Math.max(0.12, Math.min(0.88, 0.52 + Math.sin(t * 0.72 + shaft.basePhase) * 0.14));
+      }
       const needleY = iy + ih * (1 - level);
       const isCyan = shaft.color === "cyan";
 
@@ -2007,6 +2172,17 @@
       }
       ctx.fillStyle = colGrad;
       ctx.fillRect(ix + iw * 0.25, needleY, iw * 0.5, iy + ih - needleY);
+
+      // Target elevation bracket on the inner gameplay shafts
+      if (shaft.tier === "inner") {
+        const targetY = iy + ih * (1 - state.targetElevation / 100);
+        ctx.strokeStyle = "rgba(128, 240, 178, 0.7)";
+        ctx.lineWidth = 1.6 * scale;
+        ctx.beginPath();
+        ctx.moveTo(shaft.x - 6 * scale, targetY);
+        ctx.lineTo(shaft.x + shaft.w + 6 * scale, targetY);
+        ctx.stroke();
+      }
 
       // Sliding brass indicator crossbar & glowing plumb bob
       ctx.fillStyle = isCyan ? "#9beff7" : "#f5cf84";
@@ -2037,6 +2213,309 @@
       ctx.beginPath();
       ctx.arc(shaft.x + shaft.w * 0.5, needleY, 22 * scale, 0, Math.PI * 2);
       ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Single-Screen Gameplay Layout Overlays (Network, Nodes, Mallet Stations, Zone)
+  // ---------------------------------------------------------------------------
+  function drawMeasurementNetworkAndNodes(L) {
+    const { scale, nodes, hub } = L;
+    const nodeA = nodes[0];
+    const nodeB = nodes[1];
+    const elevA = state.nodeElevations.A;
+    const elevB = state.nodeElevations.B;
+    const ay = getNodeY(nodeA, elevA);
+    const by = getNodeY(nodeB, elevB);
+    const delta = Math.abs(elevA - elevB);
+    const synced = delta <= 4;
+    const linkColor = synced ? "#6ee7b7" : "#d9a45b";
+    const t = state.elapsed;
+
+    ctx.save();
+
+    // Soft dashed horizontal sightlines projecting from each node for visual comparison
+    ctx.setLineDash([5 * scale, 6 * scale]);
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = "rgba(104, 214, 224, 0.36)";
+    ctx.beginPath();
+    ctx.moveTo(nodeA.stationX + 18 * scale, ay);
+    ctx.lineTo(hub.x - 16 * scale, ay);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(244, 173, 82, 0.36)";
+    ctx.beginPath();
+    ctx.moveTo(nodeB.stationX - 18 * scale, by);
+    ctx.lineTo(hub.x + 16 * scale, by);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Curved measurement network conduits linking Node A <-> Central Hub <-> Node B
+    const drawConduit = (x0, y0, cx1, cy1, x1, y1) => {
+      ctx.strokeStyle = synced ? "rgba(110, 231, 183, 0.25)" : "rgba(217, 164, 91, 0.22)";
+      ctx.lineWidth = 6 * scale;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(cx1, cy1, x1, y1);
+      ctx.stroke();
+
+      ctx.strokeStyle = linkColor;
+      ctx.lineWidth = 1.8 * scale;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(cx1, cy1, x1, y1);
+      ctx.stroke();
+    };
+
+    const aCtrlX = (nodeA.stationX + hub.x) * 0.5;
+    const aCtrlY = Math.min(ay, hub.y) - 34 * scale;
+    const bCtrlX = (nodeB.stationX + hub.x) * 0.5;
+    const bCtrlY = Math.min(by, hub.y) - 34 * scale;
+
+    drawConduit(nodeA.stationX, ay, aCtrlX, aCtrlY, hub.x, hub.y);
+    drawConduit(nodeB.stationX, by, bCtrlX, bCtrlY, hub.x, hub.y);
+
+    // Ambient flowing signal beads along the network
+    for (let i = 0; i < 3; i++) {
+      const p = (t * 0.32 + i / 3) % 1;
+      const evalQuad = (x0, y0, cx1, cy1, x1, y1, u) => {
+        const inv = 1 - u;
+        return {
+          x: inv * inv * x0 + 2 * inv * u * cx1 + u * u * x1,
+          y: inv * inv * y0 + 2 * inv * u * cy1 + u * u * y1,
+        };
+      };
+      const pa = evalQuad(nodeA.stationX, ay, aCtrlX, aCtrlY, hub.x, hub.y, p);
+      const pb = evalQuad(nodeB.stationX, by, bCtrlX, bCtrlY, hub.x, hub.y, p);
+      ctx.fillStyle = linkColor;
+      ctx.beginPath();
+      ctx.arc(pa.x, pa.y, 2.6 * scale, 0, Math.PI * 2);
+      ctx.arc(pb.x, pb.y, 2.6 * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Active click/Spacebar calibration pulses traveling to the hub
+    for (const pulse of state.networkPulses) {
+      const u = pulse.progress;
+      const isA = pulse.from === "A";
+      const sx = isA ? nodeA.stationX : nodeB.stationX;
+      const sy = isA ? ay : by;
+      const cx1 = isA ? aCtrlX : bCtrlX;
+      const cy1 = isA ? aCtrlY : bCtrlY;
+      const inv = 1 - u;
+      const px = inv * inv * sx + 2 * inv * u * cx1 + u * u * hub.x;
+      const py = inv * inv * sy + 2 * inv * u * cy1 + u * u * hub.y;
+
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(px, py, 4.5 * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Central network comparator hub pill
+    const hubW = 148 * scale;
+    const hubH = 44 * scale;
+    ctx.fillStyle = "rgba(10, 12, 18, 0.84)";
+    ctx.strokeStyle = synced ? "rgba(110, 231, 183, 0.82)" : "rgba(217, 164, 91, 0.65)";
+    ctx.lineWidth = 1.6 * scale;
+    ctx.beginPath();
+    ctx.roundRect(hub.x - hubW * 0.5, hub.y - hubH * 0.5, hubW, hubH, 10 * scale);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = synced ? "#86efac" : "#f1cf8a";
+    ctx.font = `700 ${Math.max(10, Math.round(12 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillText(synced ? "NETWORK SYNCED" : `Δ ELEV  ${Math.round(delta)} m`, hub.x, hub.y - 7 * scale);
+    ctx.fillStyle = "rgba(243, 236, 226, 0.72)";
+    ctx.font = `500 ${Math.max(9, Math.round(10 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillText(`A ${Math.round(elevA)}m  ·  B ${Math.round(elevB)}m`, hub.x, hub.y + 10 * scale);
+
+    // Draw the two hypsometer node cores & elevation indicator tags
+    for (const node of nodes) {
+      const elev = state.nodeElevations[node.id];
+      const ny = node.id === "A" ? ay : by;
+      const pulseR = (17 + Math.sin(t * 2.6 + (node.id === "A" ? 0 : 1.4)) * 2 + state.networkPulse * 5) * scale;
+
+      // Outer luminous ring
+      ctx.strokeStyle = synced ? "rgba(110, 231, 183, 0.55)" : `${node.color}88`;
+      ctx.lineWidth = 1.8 * scale;
+      ctx.beginPath();
+      ctx.arc(node.stationX, ny, pulseR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Solid brass node housing
+      ctx.fillStyle = "#14131a";
+      ctx.strokeStyle = node.accent;
+      ctx.lineWidth = 2.2 * scale;
+      ctx.beginPath();
+      ctx.arc(node.stationX, ny, 12 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = synced ? "#6ee7b7" : node.color;
+      ctx.beginPath();
+      ctx.arc(node.stationX, ny, 5 * scale, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Node letter inside / beside badge
+      const isLeft = node.id === "A";
+      const badgeW = 74 * scale;
+      const badgeH = 34 * scale;
+      const bx = isLeft
+        ? node.stationX - 24 * scale - badgeW
+        : node.stationX + 24 * scale;
+      const byBadge = ny - badgeH * 0.5;
+
+      ctx.fillStyle = "rgba(10, 12, 18, 0.82)";
+      ctx.strokeStyle = `${node.color}99`;
+      ctx.lineWidth = 1.2 * scale;
+      ctx.beginPath();
+      ctx.roundRect(bx, byBadge, badgeW, badgeH, 6 * scale);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = node.accent;
+      ctx.font = `700 ${Math.max(8, Math.round(9.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(node.label, bx + badgeW * 0.5, byBadge + 11 * scale);
+      ctx.fillStyle = "#f3ece2";
+      ctx.font = `600 ${Math.max(9, Math.round(11 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(`${Math.round(elev)} m`, bx + badgeW * 0.5, byBadge + 24 * scale);
+    }
+
+    ctx.restore();
+  }
+
+  function drawPlayerInteractionArea(L) {
+    const { scale, interactionArea: ia } = L;
+    const t = state.elapsed;
+    const corner = 16 * scale;
+    const glowAlpha = 0.42 + Math.sin(t * 2.1) * 0.1 + state.networkPulse * 0.3;
+
+    ctx.save();
+
+    // Subtle highlighted perimeter glow
+    ctx.strokeStyle = `rgba(217, 164, 91, ${glowAlpha * 0.42})`;
+    ctx.lineWidth = 1.2 * scale;
+    ctx.setLineDash([7 * scale, 6 * scale]);
+    ctx.beginPath();
+    ctx.roundRect(ia.x, ia.y, ia.w, ia.h, 10 * scale);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Crisp brass corner brackets
+    ctx.strokeStyle = `rgba(241, 207, 138, ${Math.min(1, glowAlpha + 0.25)})`;
+    ctx.lineWidth = 2.4 * scale;
+    const corners = [
+      [ia.x, ia.y, 1, 1],
+      [ia.x + ia.w, ia.y, -1, 1],
+      [ia.x, ia.y + ia.h, 1, -1],
+      [ia.x + ia.w, ia.y + ia.h, -1, -1],
+    ];
+    for (const [cx0, cy0, dx, dy] of corners) {
+      ctx.beginPath();
+      ctx.moveTo(cx0 + dx * corner, cy0);
+      ctx.lineTo(cx0, cy0);
+      ctx.lineTo(cx0, cy0 + dy * corner);
+      ctx.stroke();
+    }
+
+    // Small crisp zone caption beneath the interaction frame
+    const capText = "PLAYER INTERACTION AREA  ·  CLICK BARS OR PRESS SPACE";
+    ctx.font = `600 ${Math.max(8, Math.round(9.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    const capW = ctx.measureText(capText).width + 18 * scale;
+    const capH = 18 * scale;
+    const capX = ia.cx - capW * 0.5;
+    const capY = ia.y + ia.h + 6 * scale;
+
+    ctx.fillStyle = "rgba(10, 12, 18, 0.78)";
+    ctx.strokeStyle = "rgba(217, 164, 91, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(capX, capY, capW, capH, 4 * scale);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#f1cf8a";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(capText, ia.cx, capY + capH * 0.5);
+
+    ctx.restore();
+  }
+
+  function drawMalletStations(L) {
+    const { scale, malletStations } = L;
+
+    for (const st of malletStations) {
+      const elev = state.nodeElevations[st.id];
+      const hy = getStationHandleY(st, elev);
+      const isHovered = state.hoveredStation === st.id;
+      const isDragging = state.draggingStation === st.id;
+      const active = isHovered || isDragging;
+
+      ctx.save();
+
+      // Station housing rail
+      ctx.fillStyle = "rgba(12, 11, 16, 0.86)";
+      ctx.strokeStyle = active ? "#ffe29f" : "rgba(217, 164, 91, 0.45)";
+      ctx.lineWidth = 1.4 * scale;
+      ctx.beginPath();
+      ctx.roundRect(st.x - 10 * scale, st.topY - 10 * scale, 20 * scale, st.bottomY - st.topY + 20 * scale, 10 * scale);
+      ctx.fill();
+      ctx.stroke();
+
+      // Center slide track
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.lineWidth = 3 * scale;
+      ctx.beginPath();
+      ctx.moveTo(st.x, st.topY);
+      ctx.lineTo(st.x, st.bottomY);
+      ctx.stroke();
+
+      // Active filled portion from bottom to mallet handle
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = 3.5 * scale;
+      ctx.beginPath();
+      ctx.moveTo(st.x, st.bottomY);
+      ctx.lineTo(st.x, hy);
+      ctx.stroke();
+
+      // Adjustable mallet handle carriage
+      ctx.fillStyle = active ? "#fff0c2" : st.color;
+      ctx.strokeStyle = "#14100d";
+      ctx.lineWidth = 1.6 * scale;
+      ctx.beginPath();
+      ctx.roundRect(st.x - 15 * scale, hy - 7 * scale, 30 * scale, 14 * scale, 6 * scale);
+      ctx.fill();
+      ctx.stroke();
+
+      // Small mallet striker head silhouette pointing inward toward the marimba
+      const dir = st.id === "A" ? 1 : -1;
+      ctx.strokeStyle = "#d9c2a0";
+      ctx.lineWidth = 2.2 * scale;
+      ctx.beginPath();
+      ctx.moveTo(st.x + dir * 15 * scale, hy);
+      ctx.lineTo(st.x + dir * 24 * scale, hy - 8 * scale);
+      ctx.stroke();
+      ctx.fillStyle = st.id === "A" ? "#68d6e0" : "#f4ad52";
+      ctx.beginPath();
+      ctx.arc(st.x + dir * 25 * scale, hy - 9 * scale, 4.2 * scale, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Station label & keyboard hint below rail
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = active ? "#ffe29f" : "rgba(243, 236, 226, 0.85)";
+      ctx.font = `700 ${Math.max(8, Math.round(9.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(st.label, st.x, st.bottomY + 14 * scale);
+      ctx.fillStyle = "rgba(185, 170, 151, 0.78)";
+      ctx.font = `500 ${Math.max(7, Math.round(8.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(st.keysHint, st.x, st.bottomY + 26 * scale);
 
       ctx.restore();
     }
@@ -2275,8 +2754,11 @@
     // 3. Cached foreground stage (walkway, wooden marimba platform, decorative percussion, lantern stands)
     ctx.drawImage(fgCanvas, 0, 0, w, h);
 
-    // 4. Dynamic foreground polish (marimba bars, glowing lanterns, motes, ripples & HUD)
+    // 4. Dynamic foreground polish (marimba bars, gameplay layout, glowing lanterns, motes, ripples & HUD)
     drawDynamicMarimbaBars(layout);
+    drawPlayerInteractionArea(layout);
+    drawMalletStations(layout);
+    drawMeasurementNetworkAndNodes(layout);
     drawDynamicLanternGlows(layout);
     drawDynamicFrontAtmosphere(layout);
     drawRipplesAndReticle();
