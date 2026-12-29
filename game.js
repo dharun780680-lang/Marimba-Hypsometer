@@ -1950,6 +1950,16 @@
     // Off-beat acoustic dampener hazard state
     dampenerState: "safe", // "safe" | "warning" | "active"
     dampenerClampFlash: 0,
+    // Sound-sensitive sentry AI state
+    gameOver: false,
+    soundLevel: 0, // 0-100
+    alertMeter: 0, // 0-100
+    lastNoiseX: 0,
+    lastNoiseY: 0,
+    sentries: [
+      { id: 1, t: 0.25, dir: 1, lane: -0.34, speed: 0.12, aiState: "patrol", investigateTimer: 0, scanPhase: 0 },
+      { id: 2, t: 0.72, dir: -1, lane: 0.34, speed: 0.1, aiState: "patrol", investigateTimer: 0, scanPhase: 2.1 },
+    ],
     // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
     activeStationIndex: 1,
     playerX: 0,
@@ -1998,6 +2008,7 @@
       state.dampenerClampFlash = 1;
       state.lockProgress = Math.max(0, state.lockProgress - 0.25);
       state.nodeElevations[id] = Math.max(0, Math.min(100, elev + (Math.random() > 0.5 ? 5 : -5)));
+      addSoundNoise(32, node.stationX, ny);
       playMarimbaTone(140.0, 0.25, 0.22);
       spawnParticles(node.stationX, ny, 14, "#f87171", 110, 120);
       showHudNotice("⚠ DAMPENED! Strike on the green SAFE beat", "#f87171");
@@ -2006,6 +2017,7 @@
       return;
     }
 
+    addSoundNoise(timing.grade === "PERFECT" ? 10 : timing.grade === "GOOD" ? 18 : 26, st.x, hy);
     playMarimbaTone(pitch.freq, id === "A" ? 0.85 : 1.15, 0.24);
     emitNetworkPulse(id);
     spawnParticles(st.x, hy, 12, pitch.color, 95, 110);
@@ -2048,6 +2060,46 @@
   function getStationHandleY(station, elev) {
     const t = Math.max(0, Math.min(1, elev / 100));
     return station.bottomY - t * (station.bottomY - station.topY);
+  }
+
+  function addSoundNoise(amount, x, y) {
+    state.soundLevel = Math.min(100, state.soundLevel + amount);
+    state.lastNoiseX = x;
+    state.lastNoiseY = y;
+    if (state.soundLevel >= 45) {
+      for (const s of state.sentries) {
+        if (s.aiState === "patrol") {
+          s.aiState = "suspicious";
+          s.investigateTimer = 2.8;
+        }
+      }
+    }
+    if (state.soundLevel >= 78) {
+      for (const s of state.sentries) {
+        s.aiState = "alert";
+        s.investigateTimer = 3.2;
+      }
+      showHudNotice("⚠ SENTRIES ALERTED! Lower noise level", "#f87171");
+    }
+  }
+
+  function resetGame() {
+    state.gameOver = false;
+    state.paused = false;
+    state.round = 1;
+    state.score = 0;
+    state.streak = 0;
+    state.lockProgress = 0;
+    state.soundLevel = 0;
+    state.alertMeter = 0;
+    state.nodeElevations = { A: 38, B: 66 };
+    state.boilerHeat = { A: 28, B: 34 };
+    state.boilerPressure = { A: 98.4, B: 99.1 };
+    state.sentries[0].t = 0.25;
+    state.sentries[0].aiState = "patrol";
+    state.sentries[1].t = 0.72;
+    state.sentries[1].aiState = "patrol";
+    showHudNotice("RESET · Stay quiet and sync with the beat", "#f1cf8a");
   }
 
   function emitNetworkPulse(fromId) {
@@ -2227,11 +2279,65 @@
       ctx.restore();
     }
 
+    if (state.gameOver) {
+      if (input.keyboard.wasPressed("KeyR") || input.keyboard.wasPressed("Enter") || input.mouse.wasPressed(0)) {
+        resetGame();
+      }
+      return;
+    }
+
     if (state.paused) {
       return;
     }
 
     state.elapsed += dt;
+
+    // Sound decay & Sentry AI patrol / investigate / alert loop
+    state.soundLevel = Math.max(0, state.soundLevel - dt * 16);
+    let anyAlert = false;
+    let anySuspicious = false;
+    for (const s of state.sentries) {
+      s.scanPhase += dt * (s.aiState === "alert" ? 4.2 : s.aiState === "suspicious" ? 2.6 : 1.2);
+      if (s.aiState === "patrol") {
+        s.t += s.dir * s.speed * dt;
+        if (s.t >= 0.86) {
+          s.t = 0.86;
+          s.dir = -1;
+        } else if (s.t <= 0.16) {
+          s.t = 0.16;
+          s.dir = 1;
+        }
+      } else if (s.aiState === "suspicious") {
+        anySuspicious = true;
+        s.t += (0.18 - s.t) * Math.min(1, dt * 1.4);
+        s.investigateTimer -= dt;
+        if (s.investigateTimer <= 0 && state.soundLevel < 40) {
+          s.aiState = "patrol";
+        }
+      } else if (s.aiState === "alert") {
+        anyAlert = true;
+        s.t += (0.14 - s.t) * Math.min(1, dt * 2.4);
+        s.investigateTimer -= dt;
+        if (s.investigateTimer <= 0 && state.soundLevel < 45) {
+          s.aiState = "suspicious";
+          s.investigateTimer = 2.0;
+        }
+      }
+    }
+
+    if (anyAlert) {
+      state.alertMeter = Math.min(100, state.alertMeter + dt * 28);
+    } else if (anySuspicious) {
+      state.alertMeter = Math.min(100, state.alertMeter + dt * 8);
+    } else {
+      state.alertMeter = Math.max(0, state.alertMeter - dt * 14);
+    }
+
+    if (state.alertMeter >= 100 && !state.gameOver) {
+      state.gameOver = true;
+      playMarimbaTone(130.81, 0.2, 0.28);
+      showHudNotice("DETECTED BY SENTRY! Press R or Enter to retry", "#f87171");
+    }
 
     // Advance environmental percussion rhythm (BPM beat cycle)
     const prevBeat = Math.floor(state.elapsed * (state.bpm / 60) - dt * (state.bpm / 60));
@@ -3575,6 +3681,63 @@
     ctx.restore();
   }
 
+  function drawSentriesOnWalkway(L) {
+    const { cx, scale, walkwayTopY, walkwayBottomY, walkwayTopHalf, walkwayBottomHalf } = L;
+
+    for (const s of state.sentries) {
+      const p = Math.pow(s.t, 1.32);
+      const y = walkwayTopY + (walkwayBottomY - walkwayTopY) * p;
+      const hw = walkwayTopHalf + (walkwayBottomHalf - walkwayTopHalf) * p;
+      const x = cx + s.lane * hw;
+      const gs = (0.72 + p * 0.56) * scale;
+      const sweep = Math.sin(s.scanPhase) * 18 * gs;
+
+      const isAlert = s.aiState === "alert";
+      const isSusp = s.aiState === "suspicious";
+      const coneColor = isAlert
+        ? "rgba(248, 113, 113, 0.34)"
+        : isSusp
+        ? "rgba(251, 191, 36, 0.28)"
+        : "rgba(241, 207, 138, 0.18)";
+
+      ctx.save();
+      ctx.fillStyle = coneColor;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 28 * gs);
+      ctx.lineTo(x - 36 * gs + sweep, y - 92 * gs);
+      ctx.lineTo(x + 36 * gs + sweep, y - 92 * gs);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "rgba(0, 0, 0, 0.48)";
+      ctx.beginPath();
+      ctx.ellipse(x, y + 2 * gs, 14 * gs, 5 * gs, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = isAlert ? "#5c1f24" : "#222430";
+      ctx.beginPath();
+      ctx.roundRect(x - 10 * gs, y - 34 * gs, 20 * gs, 34 * gs, [6 * gs, 6 * gs, 3 * gs, 3 * gs]);
+      ctx.fill();
+      ctx.strokeStyle = isAlert ? "#f87171" : isSusp ? "#fbbf24" : "#b98442";
+      ctx.lineWidth = 1.4 * gs;
+      ctx.stroke();
+
+      ctx.fillStyle = isAlert ? "#f87171" : isSusp ? "#fbbf24" : "#d9a45b";
+      ctx.beginPath();
+      ctx.arc(x, y - 40 * gs, 7 * gs, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isAlert || isSusp) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = isAlert ? "#f87171" : "#fbbf24";
+        ctx.font = `800 ${Math.round(15 * gs)}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.fillText(isAlert ? "!" : "?", x, y - 58 * gs);
+      }
+      ctx.restore();
+    }
+  }
+
   function drawRipplesAndReticle() {
     // Glowing effect particles (sparks, steam, celebration bursts)
     ctx.save();
@@ -3664,7 +3827,50 @@
       ctx.restore();
     }
 
-    if (state.paused) {
+    // Top-right sound level & sentry alert meter
+    const meterW = 148;
+    const meterX = w - meterW - pad;
+    const meterY = pad;
+    ctx.fillStyle = "rgba(10, 12, 18, 0.82)";
+    ctx.strokeStyle = state.alertMeter > 60 ? "#f87171" : "rgba(217, 164, 91, 0.4)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(meterX, meterY, meterW, 44, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.font = `700 9.5px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillStyle = state.soundLevel > 75 ? "#f87171" : "#f1cf8a";
+    ctx.fillText(`SOUND ${Math.round(state.soundLevel)}%`, meterX + 10, meterY + 11);
+    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillRect(meterX + 76, meterY + 8, 62, 6);
+    ctx.fillStyle = state.soundLevel > 75 ? "#f87171" : state.soundLevel > 45 ? "#fbbf24" : "#6ee7b7";
+    ctx.fillRect(meterX + 76, meterY + 8, 62 * (state.soundLevel / 100), 6);
+
+    ctx.fillStyle = state.alertMeter > 60 ? "#f87171" : "rgba(243, 236, 226, 0.78)";
+    ctx.fillText(`ALERT ${Math.round(state.alertMeter)}%`, meterX + 10, meterY + 30);
+    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillRect(meterX + 76, meterY + 27, 62, 6);
+    ctx.fillStyle = state.alertMeter > 60 ? "#f87171" : state.alertMeter > 25 ? "#fbbf24" : "#6ee7b7";
+    ctx.fillRect(meterX + 76, meterY + 27, 62 * (state.alertMeter / 100), 6);
+
+    if (state.gameOver) {
+      ctx.fillStyle = "rgba(18, 6, 8, 0.76)";
+      ctx.fillRect(0, 0, w, h);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#f87171";
+      ctx.font = `800 34px system-ui, -apple-system, sans-serif`;
+      ctx.fillText("DETECTED BY SENTRY", w * 0.5, h * 0.44);
+      ctx.fillStyle = PALETTE.cream;
+      ctx.font = `600 16px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(`ROUND ${state.round}  ·  SCORE ${state.score}  ·  STREAK x${state.streak}`, w * 0.5, h * 0.51);
+      ctx.fillStyle = PALETTE.muted;
+      ctx.font = `500 14px system-ui, -apple-system, sans-serif`;
+      ctx.fillText("Press R, Enter, or Click to Restart", w * 0.5, h * 0.57);
+    } else if (state.paused) {
       ctx.fillStyle = "rgba(6, 7, 12, 0.42)";
       ctx.fillRect(0, 0, w, h);
       ctx.textAlign = "center";
@@ -3743,6 +3949,7 @@
     drawPlayerInteractionArea(layout);
     drawMalletStations(layout);
     drawMeasurementNetworkAndNodes(layout);
+    drawSentriesOnWalkway(layout);
     drawPlayerAvatarAndFeedback(layout);
     drawDynamicLanternGlows(layout);
     drawDynamicFrontAtmosphere(layout);
