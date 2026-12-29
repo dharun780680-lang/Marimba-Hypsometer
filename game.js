@@ -1925,6 +1925,15 @@
     hoveredBoiler: null,
     activeBoilingId: null,
     boilerBubbles: { A: [], B: [] },
+    // Main hypsometer measurement challenge state
+    round: 1,
+    score: 0,
+    targetDelta: 24,
+    measuredDelta: 0,
+    lockProgress: 0,
+    checkFlash: 0,
+    checkResult: null, // "correct" | "incorrect" | null
+    hubHovered: false,
     // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
     activeStationIndex: 1,
     playerX: 0,
@@ -2013,6 +2022,44 @@
       progress: 0,
       speed: 0.95,
     });
+  }
+
+  function advanceRound() {
+    state.round += 1;
+    state.lockProgress = 0;
+    const targets = [16, 20, 24, 28, 32, 36, 42, 48];
+    let next = targets[Math.floor(Math.random() * targets.length)];
+    if (next === state.targetDelta) {
+      next = targets[(targets.indexOf(next) + 2) % targets.length];
+    }
+    state.targetDelta = next;
+  }
+
+  function submitMeasurementCheck() {
+    const err = state.measuredDelta - state.targetDelta;
+    const absErr = Math.abs(err);
+    if (absErr <= 4) {
+      state.score += 100;
+      state.checkResult = "correct";
+      state.checkFlash = 1;
+      emitNetworkPulse("A");
+      emitNetworkPulse("B");
+      playMarimbaTone(523.25, 1.2, 0.22);
+      setTimeout(() => playMarimbaTone(659.25, 1.2, 0.2), 90);
+      if (layout) {
+        addFeedback(layout.hub.x, layout.hub.y - 42 * layout.scale, `✓ EXACT! +100`, "#6ee7b7");
+        state.ripples.push({ x: layout.hub.x, y: layout.hub.y, life: 1, isBar: true });
+      }
+      advanceRound();
+    } else {
+      state.checkResult = "incorrect";
+      state.checkFlash = 1;
+      playMarimbaTone(196.0, 0.5, 0.2);
+      const hint = err > 0 ? `TOO HIGH (+${absErr}m)` : `TOO LOW (-${absErr}m)`;
+      if (layout) {
+        addFeedback(layout.hub.x, layout.hub.y - 42 * layout.scale, `✗ ${hint}`, "#f87171");
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2182,6 +2229,40 @@
           bubbles.splice(i, 1);
         }
       }
+    }
+
+    // Compute live hypsometric elevation difference from connected node pressures
+    const pressureDiff = Math.abs(state.boilerPressure.A - state.boilerPressure.B);
+    state.measuredDelta = Math.round(pressureDiff * 8.5);
+    const inTargetBand = Math.abs(state.measuredDelta - state.targetDelta) <= 4;
+
+    if (inTargetBand) {
+      state.lockProgress = Math.min(1, state.lockProgress + dt * 0.55);
+      if (state.lockProgress >= 1) {
+        submitMeasurementCheck();
+      }
+    } else {
+      state.lockProgress = Math.max(0, state.lockProgress - dt * 0.35);
+    }
+
+    state.checkFlash = Math.max(0, state.checkFlash - dt * 1.6);
+
+    // Hub hover & C key instant check
+    state.hubHovered = false;
+    if (layout && input.mouse.inside) {
+      const hw = 92 * layout.scale;
+      const hh = 34 * layout.scale;
+      if (
+        input.mouse.x >= layout.hub.x - hw &&
+        input.mouse.x <= layout.hub.x + hw &&
+        input.mouse.y >= layout.hub.y - hh &&
+        input.mouse.y <= layout.hub.y + hh
+      ) {
+        state.hubHovered = true;
+      }
+    }
+    if (input.keyboard.wasPressed("KeyC") || (input.mouse.wasPressed(0) && state.hubHovered)) {
+      submitMeasurementCheck();
     }
 
     // Hover & drag detection for adjustable mallet stations
@@ -2727,25 +2808,64 @@
       ctx.fill();
     }
 
-    // Central network comparator hub pill
-    const hubW = 148 * scale;
-    const hubH = 44 * scale;
-    ctx.fillStyle = "rgba(10, 12, 18, 0.84)";
-    ctx.strokeStyle = synced ? "rgba(110, 231, 183, 0.82)" : "rgba(217, 164, 91, 0.65)";
-    ctx.lineWidth = 1.6 * scale;
+    // Central network comparator hub with hypsometer measurement progress
+    const inBand = Math.abs(state.measuredDelta - state.targetDelta) <= 4;
+    const hubW = 196 * scale;
+    const hubH = 68 * scale;
+    const shakeX =
+      state.checkResult === "incorrect" && state.checkFlash > 0
+        ? Math.sin(state.elapsed * 55) * state.checkFlash * 5 * scale
+        : 0;
+    const hx = hub.x + shakeX;
+
+    ctx.fillStyle = "rgba(10, 12, 18, 0.9)";
+    ctx.strokeStyle =
+      state.checkResult === "incorrect" && state.checkFlash > 0.15
+        ? "#f87171"
+        : inBand || (state.checkResult === "correct" && state.checkFlash > 0.15)
+        ? "#6ee7b7"
+        : state.hubHovered
+        ? "#ffe09a"
+        : "rgba(217, 164, 91, 0.65)";
+    ctx.lineWidth = (inBand || state.hubHovered ? 2.2 : 1.6) * scale;
     ctx.beginPath();
-    ctx.roundRect(hub.x - hubW * 0.5, hub.y - hubH * 0.5, hubW, hubH, 10 * scale);
+    ctx.roundRect(hx - hubW * 0.5, hub.y - hubH * 0.5, hubW, hubH, 10 * scale);
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = synced ? "#86efac" : "#f1cf8a";
-    ctx.font = `700 ${Math.max(10, Math.round(12 * scale))}px ui-monospace, SFMono-Regular, monospace`;
-    ctx.fillText(synced ? "NETWORK SYNCED" : `Δ ELEV  ${Math.round(delta)} m`, hub.x, hub.y - 7 * scale);
-    ctx.fillStyle = "rgba(243, 236, 226, 0.72)";
-    ctx.font = `500 ${Math.max(9, Math.round(10 * scale))}px ui-monospace, SFMono-Regular, monospace`;
-    ctx.fillText(`A ${Math.round(elevA)}m  ·  B ${Math.round(elevB)}m`, hub.x, hub.y + 10 * scale);
+    ctx.fillStyle = inBand ? "#86efac" : "#f1cf8a";
+    ctx.font = `700 ${Math.max(9.5, Math.round(11 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillText(
+      `Δ ${state.measuredDelta} m / TARGET ${state.targetDelta} m`,
+      hx,
+      hub.y - 18 * scale
+    );
+    ctx.fillStyle = "rgba(243, 236, 226, 0.78)";
+    ctx.font = `500 ${Math.max(8.5, Math.round(9.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillText(
+      `RND ${state.round}  ·  SCORE ${state.score}  ·  [C: CHECK]`,
+      hx,
+      hub.y - 1 * scale
+    );
+
+    // Measurement lock-in progress bar
+    const barW = hubW - 28 * scale;
+    const barH = 8 * scale;
+    const barX = hx - barW * 0.5;
+    const barY = hub.y + 14 * scale;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, barH, 4 * scale);
+    ctx.fill();
+
+    const accuracy = Math.max(0, 1 - Math.abs(state.measuredDelta - state.targetDelta) / 40);
+    const fillRatio = inBand ? Math.max(accuracy, state.lockProgress) : accuracy;
+    ctx.fillStyle = inBand ? "#6ee7b7" : "#d9a45b";
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW * fillRatio, barH, 4 * scale);
+    ctx.fill();
 
     // Draw the two hypsometer node cores & elevation indicator tags
     for (const node of nodes) {
