@@ -1802,11 +1802,92 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Mallet-Pitch Scale & Web Audio Synthesizer
+  // ---------------------------------------------------------------------------
+  const PITCH_STOPS = [
+    { note: "C4", freq: 261.63, color: "#5ec8d8" },
+    { note: "D4", freq: 293.66, color: "#68d6e0" },
+    { note: "E4", freq: 329.63, color: "#7ce3c4" },
+    { note: "G4", freq: 392.00, color: "#9ee89d" },
+    { note: "A4", freq: 440.00, color: "#e8d278" },
+    { note: "C5", freq: 523.25, color: "#f4ad52" },
+    { note: "D5", freq: 587.33, color: "#f78954" },
+  ];
+
+  const MARIMBA_BAR_FREQS = [
+    196.00, 220.00, 246.94, 261.63, 293.66,
+    329.63, 349.23, 392.00, 440.00, 493.88,
+    523.25, 587.33, 659.25, 698.46, 783.99,
+  ];
+
+  let audioCtx = null;
+
+  function ensureAudioContext() {
+    if (!audioCtx && typeof window !== "undefined") {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+      }
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playMarimbaTone(freq, brightness = 1, gainLevel = 0.22) {
+    if (state.muted) return;
+    const ac = ensureAudioContext();
+    if (!ac) return;
+
+    const now = ac.currentTime;
+    const master = ac.createGain();
+    master.gain.setValueAtTime(0.0001, now);
+    master.gain.linearRampToValueAtTime(gainLevel, now + 0.006);
+    master.gain.exponentialRampToValueAtTime(0.0001, now + 0.92);
+    master.connect(ac.destination);
+
+    // Warm wooden fundamental
+    const osc1 = ac.createOscillator();
+    osc1.type = "sine";
+    osc1.frequency.setValueAtTime(freq, now);
+    osc1.connect(master);
+    osc1.start(now);
+    osc1.stop(now + 0.96);
+
+    // Characteristic marimba overtone (~4x fundamental, shorter decay)
+    const overtoneGain = ac.createGain();
+    overtoneGain.gain.setValueAtTime(0.0001, now);
+    overtoneGain.gain.linearRampToValueAtTime(gainLevel * 0.28 * brightness, now + 0.004);
+    overtoneGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    overtoneGain.connect(ac.destination);
+
+    const osc2 = ac.createOscillator();
+    osc2.type = "triangle";
+    osc2.frequency.setValueAtTime(freq * 4, now);
+    osc2.connect(overtoneGain);
+    osc2.start(now);
+    osc2.stop(now + 0.18);
+  }
+
+  function getPitchForElevation(elev) {
+    const t = Math.max(0, Math.min(1, elev / 100));
+    const idx = Math.min(PITCH_STOPS.length - 1, Math.round(t * (PITCH_STOPS.length - 1)));
+    return { index: idx, ...PITCH_STOPS[idx] };
+  }
+
+  function getBarIndexForPitch(pitchIndex) {
+    const ratio = pitchIndex / Math.max(1, PITCH_STOPS.length - 1);
+    return Math.min(CONFIG.marimbaBarCount - 1, Math.round(ratio * (CONFIG.marimbaBarCount - 1)));
+  }
+
+  // ---------------------------------------------------------------------------
   // Game State
   // ---------------------------------------------------------------------------
   const state = {
     running: false,
     paused: false,
+    muted: false,
     showDiagnostics: false,
     elapsed: 0,
     fps: 0,
@@ -1826,6 +1907,9 @@
     hoveredNode: null,
     networkPulse: 0,
     networkPulses: [],
+    // Mallet striker animations & last triggered pitch index
+    malletStrikes: { A: 0, B: 0 },
+    lastPitchIndex: { A: -1, B: -1 },
     // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
     activeStationIndex: 1,
     playerX: 0,
@@ -1852,28 +1936,46 @@
     state.feedbacks.push({ x, y, text, color, life: 1 });
   }
 
+  function activateMallet(L, id) {
+    const elev = state.nodeElevations[id];
+    const pitch = getPitchForElevation(elev);
+    const node = id === "A" ? L.nodes[0] : L.nodes[1];
+    const st = id === "A" ? L.malletStations[0] : L.malletStations[1];
+    const ny = getNodeY(node, elev);
+    const hy = getStationHandleY(st, elev);
+
+    state.malletStrikes[id] = 1;
+    state.lastPitchIndex[id] = pitch.index;
+    const barIdx = getBarIndexForPitch(pitch.index);
+    state.barEnergies[barIdx] = Math.max(state.barEnergies[barIdx], 0.9);
+
+    playMarimbaTone(pitch.freq, id === "A" ? 0.85 : 1.15, 0.24);
+    emitNetworkPulse(id);
+    state.ripples.push({ x: st.x, y: hy, life: 1, isBar: true });
+    state.ripples.push({ x: node.stationX, y: ny, life: 1, isBar: true });
+    addFeedback(st.x, hy - 22 * L.scale, `♪ ${pitch.note} · ${Math.round(pitch.freq)}Hz`, pitch.color);
+  }
+
   function triggerStationInteraction(L, idx) {
     state.interactFlash = 1;
     const anchor = getStationAnchor(L, idx);
     if (idx === 0) {
-      emitNetworkPulse("A");
-      const ny = getNodeY(L.nodes[0], state.nodeElevations.A);
-      state.ripples.push({ x: L.nodes[0].stationX, y: ny, life: 1, isBar: true });
-      addFeedback(L.nodes[0].stationX, ny - 26 * L.scale, `NODE A · ${Math.round(state.nodeElevations.A)}m`, "#9ff3fa");
+      activateMallet(L, "A");
     } else if (idx === 2) {
-      emitNetworkPulse("B");
-      const ny = getNodeY(L.nodes[1], state.nodeElevations.B);
-      state.ripples.push({ x: L.nodes[1].stationX, y: ny, life: 1, isBar: true });
-      addFeedback(L.nodes[1].stationX, ny - 26 * L.scale, `NODE B · ${Math.round(state.nodeElevations.B)}m`, "#ffe09a");
+      activateMallet(L, "B");
     } else {
-      emitNetworkPulse("A");
-      emitNetworkPulse("B");
+      activateMallet(L, "A");
+      setTimeout(() => {
+        if (state.running && !state.paused && layout) {
+          activateMallet(layout, "B");
+        }
+      }, 95);
       state.ripples.push({ x: L.interactionArea.cx, y: L.interactionArea.cy, life: 1, isBar: true });
       const synced = Math.abs(state.nodeElevations.A - state.nodeElevations.B) <= 4;
       addFeedback(
         anchor.x,
         L.interactionArea.y - 12 * L.scale,
-        synced ? "NETWORK SYNCED!" : "CALIBRATION PULSE",
+        synced ? "HARMONIC SYNC!" : "DUAL CHORD PULSE",
         synced ? "#6ee7b7" : "#f1cf8a"
       );
     }
@@ -1907,6 +2009,9 @@
     }
     if (input.keyboard.wasPressed("KeyH")) {
       state.showDiagnostics = !state.showDiagnostics;
+    }
+    if (input.keyboard.wasPressed("KeyM")) {
+      state.muted = !state.muted;
     }
 
     if (state.paused) {
@@ -2037,6 +2142,12 @@
       if (st) {
         const t = (st.bottomY - input.mouse.y) / Math.max(1, st.bottomY - st.topY);
         state.nodeElevations[st.id] = Math.round(Math.max(0, Math.min(100, t * 100)) * 10) / 10;
+        const p = getPitchForElevation(state.nodeElevations[st.id]);
+        if (state.lastPitchIndex[st.id] !== p.index) {
+          state.lastPitchIndex[st.id] = p.index;
+          state.malletStrikes[st.id] = 0.7;
+          playMarimbaTone(p.freq, st.id === "A" ? 0.85 : 1.1, 0.14);
+        }
       }
     }
 
@@ -2056,10 +2167,12 @@
       }
     }
 
-    // Decay bar resonance energies, network pulse & floating feedback
+    // Decay bar resonance energies, mallet striker swings, network pulse & floating feedback
     for (let i = 0; i < state.barEnergies.length; i++) {
       state.barEnergies[i] = Math.max(0, state.barEnergies[i] - dt * 2.1);
     }
+    state.malletStrikes.A = Math.max(0, state.malletStrikes.A - dt * 3.8);
+    state.malletStrikes.B = Math.max(0, state.malletStrikes.B - dt * 3.8);
     state.networkPulse = Math.max(0, state.networkPulse - dt * 1.4);
 
     for (let i = state.networkPulses.length - 1; i >= 0; i--) {
@@ -2082,8 +2195,15 @@
       if (state.hoveredBarIndex >= 0 && layout) {
         state.barEnergies[state.hoveredBarIndex] = 1;
         state.activeStationIndex = 1;
+        const barFreq = MARIMBA_BAR_FREQS[state.hoveredBarIndex] || 392;
+        playMarimbaTone(barFreq, 1.0, 0.24);
         emitNetworkPulse(state.hoveredBarIndex < CONFIG.marimbaBarCount / 2 ? "A" : "B");
-        addFeedback(input.mouse.x, input.mouse.y - 18 * layout.scale, "RESONANCE", "#ffe09a");
+        addFeedback(
+          input.mouse.x,
+          input.mouse.y - 18 * layout.scale,
+          `♪ ${Math.round(barFreq)} Hz`,
+          "#ffe09a"
+        );
       }
       state.ripples.push({
         x: input.mouse.x,
@@ -2581,6 +2701,8 @@
     for (const st of malletStations) {
       const elev = state.nodeElevations[st.id];
       const hy = getStationHandleY(st, elev);
+      const pitch = getPitchForElevation(elev);
+      const strike = state.malletStrikes[st.id] || 0;
       const isHovered = state.hoveredStation === st.id;
       const isDragging = state.draggingStation === st.id;
       const active = isHovered || isDragging;
@@ -2589,12 +2711,34 @@
 
       // Station housing rail
       ctx.fillStyle = "rgba(12, 11, 16, 0.86)";
-      ctx.strokeStyle = active ? "#ffe29f" : "rgba(217, 164, 91, 0.45)";
-      ctx.lineWidth = 1.4 * scale;
+      ctx.strokeStyle = active || strike > 0.1 ? pitch.color : "rgba(217, 164, 91, 0.45)";
+      ctx.lineWidth = (active || strike > 0.1 ? 2 : 1.4) * scale;
       ctx.beginPath();
       ctx.roundRect(st.x - 10 * scale, st.topY - 10 * scale, 20 * scale, st.bottomY - st.topY + 20 * scale, 10 * scale);
       ctx.fill();
       ctx.stroke();
+
+      // Pitch-stop notches along the rail
+      const outDir = st.id === "A" ? -1 : 1;
+      for (let i = 0; i < PITCH_STOPS.length; i++) {
+        const stopT = i / (PITCH_STOPS.length - 1);
+        const sy = st.bottomY - stopT * (st.bottomY - st.topY);
+        const isCurrent = i === pitch.index;
+        ctx.strokeStyle = isCurrent ? PITCH_STOPS[i].color : "rgba(243, 236, 226, 0.22)";
+        ctx.lineWidth = (isCurrent ? 2.2 : 1) * scale;
+        ctx.beginPath();
+        ctx.moveTo(st.x + outDir * 11 * scale, sy);
+        ctx.lineTo(st.x + outDir * (isCurrent ? 19 : 15) * scale, sy);
+        ctx.stroke();
+
+        if (isCurrent) {
+          ctx.fillStyle = PITCH_STOPS[i].color;
+          ctx.font = `700 ${Math.max(8, Math.round(9.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+          ctx.textAlign = outDir < 0 ? "right" : "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(PITCH_STOPS[i].note, st.x + outDir * 23 * scale, sy);
+        }
+      }
 
       // Center slide track
       ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
@@ -2605,7 +2749,7 @@
       ctx.stroke();
 
       // Active filled portion from bottom to mallet handle
-      ctx.strokeStyle = st.color;
+      ctx.strokeStyle = pitch.color;
       ctx.lineWidth = 3.5 * scale;
       ctx.beginPath();
       ctx.moveTo(st.x, st.bottomY);
@@ -2613,7 +2757,7 @@
       ctx.stroke();
 
       // Adjustable mallet handle carriage
-      ctx.fillStyle = active ? "#fff0c2" : st.color;
+      ctx.fillStyle = active || strike > 0.2 ? "#fff0c2" : pitch.color;
       ctx.strokeStyle = "#14100d";
       ctx.lineWidth = 1.6 * scale;
       ctx.beginPath();
@@ -2621,18 +2765,30 @@
       ctx.fill();
       ctx.stroke();
 
-      // Small mallet striker head silhouette pointing inward toward the marimba
+      // Animated mallet striker arm swinging inward when activated
       const dir = st.id === "A" ? 1 : -1;
+      const swingAngle = strike * 0.42 * dir;
+      ctx.save();
+      ctx.translate(st.x + dir * 15 * scale, hy);
+      ctx.rotate(swingAngle);
       ctx.strokeStyle = "#d9c2a0";
-      ctx.lineWidth = 2.2 * scale;
+      ctx.lineWidth = 2.4 * scale;
       ctx.beginPath();
-      ctx.moveTo(st.x + dir * 15 * scale, hy);
-      ctx.lineTo(st.x + dir * 24 * scale, hy - 8 * scale);
+      ctx.moveTo(0, 0);
+      ctx.lineTo(dir * 12 * scale, -10 * scale);
       ctx.stroke();
-      ctx.fillStyle = st.id === "A" ? "#68d6e0" : "#f4ad52";
+
+      if (strike > 0.05) {
+        ctx.fillStyle = `${pitch.color}88`;
+        ctx.beginPath();
+        ctx.arc(dir * 13 * scale, -11 * scale, (7 + strike * 9) * scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = pitch.color;
       ctx.beginPath();
-      ctx.arc(st.x + dir * 25 * scale, hy - 9 * scale, 4.2 * scale, 0, Math.PI * 2);
+      ctx.arc(dir * 13 * scale, -11 * scale, 4.6 * scale, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
 
       // Station label & keyboard hint below rail
       ctx.textAlign = "center";
@@ -2875,7 +3031,9 @@
     ctx.fillStyle = "rgba(217, 164, 91, 0.65)";
     ctx.font = `500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
     ctx.fillText(
-      state.paused ? "PAUSED  ·  P / Esc to resume" : "P: Pause  ·  H: Diagnostics",
+      state.paused
+        ? "PAUSED  ·  P / Esc to resume"
+        : `P: Pause  ·  H: Diagnostics  ·  M: ${state.muted ? "Muted" : "Sound On"}`,
       pad,
       pad + 19
     );
