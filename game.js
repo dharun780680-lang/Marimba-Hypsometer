@@ -2418,30 +2418,6 @@
       state.muted = !state.muted;
     }
 
-    // Optional top-center HUD notification toast
-    if (state.hudNotice) {
-      ctx.save();
-      const alpha = Math.min(1, state.hudNotice.life * 2.2);
-      ctx.globalAlpha = alpha;
-      ctx.font = `700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-      const tw = Math.min(w - pad * 2, ctx.measureText(state.hudNotice.text).width + 28);
-      const th = 30;
-      const tx = w * 0.5 - tw * 0.5;
-      const ty = pad + (1 - alpha) * -8;
-      ctx.fillStyle = "rgba(10, 12, 18, 0.9)";
-      ctx.strokeStyle = state.hudNotice.color;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.roundRect(tx, ty, tw, th, 8);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = state.hudNotice.color;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(state.hudNotice.text, w * 0.5, ty + th * 0.5, tw - 16);
-      ctx.restore();
-    }
-
     if (state.inMenu) {
       if (input.keyboard.wasPressed("Enter") || input.keyboard.wasPressed("Space")) {
         state.inMenu = false;
