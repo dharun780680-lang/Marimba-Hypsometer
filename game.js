@@ -1903,6 +1903,7 @@
   const state = {
     running: false,
     paused: false,
+    inMenu: true,
     muted: false,
     showDiagnostics: false,
     elapsed: 0,
@@ -2426,6 +2427,23 @@
       ctx.textBaseline = "middle";
       ctx.fillText(state.hudNotice.text, w * 0.5, ty + th * 0.5, tw - 16);
       ctx.restore();
+    }
+
+    if (state.inMenu) {
+      if (input.keyboard.wasPressed("Enter") || input.keyboard.wasPressed("Space")) {
+        state.inMenu = false;
+        showHudNotice("LEVEL 1 · Calibrate both hypsometer nodes", "#6ee7b7");
+      } else if (input.mouse.wasPressed(0)) {
+        const bw = 200;
+        const bh = 46;
+        const bx = viewport.width * 0.5 - bw * 0.5;
+        const by = viewport.height * 0.54;
+        if (input.mouse.x >= bx && input.mouse.x <= bx + bw && input.mouse.y >= by && input.mouse.y <= by + bh) {
+          state.inMenu = false;
+          showHudNotice("LEVEL 1 · Calibrate both hypsometer nodes", "#6ee7b7");
+        }
+      }
+      return;
     }
 
     if (state.levelComplete && !state.gameOver) {
@@ -4044,12 +4062,14 @@
     ctx.font = `600 14px system-ui, -apple-system, sans-serif`;
     ctx.fillText(CONFIG.title, pad, pad);
 
-    ctx.fillStyle = "rgba(217, 164, 91, 0.65)";
+    const activeNodeName =
+      state.activeStationIndex === 0 ? "NODE A" : state.activeStationIndex === 2 ? "NODE B" : "MARIMBA";
+    ctx.fillStyle = "rgba(217, 164, 91, 0.72)";
     ctx.font = `500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
     ctx.fillText(
       state.paused
         ? "PAUSED  ·  P / Esc to resume"
-        : `P: Pause  ·  H: Diagnostics  ·  M: ${state.muted ? "Muted" : "Sound On"}`,
+        : `LVL ${state.level}  ·  ${activeNodeName}  ·  P: Pause  ·  M: ${state.muted ? "Muted" : "Sound"}`,
       pad,
       pad + 19
     );
@@ -4140,7 +4160,33 @@
     ctx.fillStyle = state.alertMeter > 60 ? "#f87171" : state.alertMeter > 25 ? "#fbbf24" : "#6ee7b7";
     ctx.fillRect(meterX + 76, meterY + 27, 62 * (state.alertMeter / 100), 6);
 
-    if (state.levelComplete && !state.gameOver) {
+    if (state.inMenu) {
+      ctx.fillStyle = "rgba(6, 8, 14, 0.62)";
+      ctx.fillRect(0, 0, w, h);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = PALETTE.cream;
+      ctx.font = `800 42px system-ui, -apple-system, sans-serif`;
+      ctx.fillText("MARIMBA HYPSOMETER", w * 0.5, h * 0.39);
+      ctx.fillStyle = "#d9a45b";
+      ctx.font = `500 14px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText("Calibrate barometric nodes · Sync with the rhythm · Evade sentries", w * 0.5, h * 0.46);
+
+      const bw = 200;
+      const bh = 46;
+      const bx = w * 0.5 - bw * 0.5;
+      const by = h * 0.54;
+      ctx.fillStyle = "#2b1d12";
+      ctx.strokeStyle = "#f1cf8a";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#fff4cf";
+      ctx.font = `700 16px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText("PLAY →", w * 0.5, by + bh * 0.5);
+    } else if (state.levelComplete && !state.gameOver) {
       ctx.fillStyle = "rgba(8, 16, 16, 0.78)";
       ctx.fillRect(0, 0, w, h);
       const pulse = 1 + Math.sin(state.elapsed * 4) * 0.04;
