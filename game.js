@@ -357,6 +357,14 @@
       cy: marimbaCenterY + 6 * scale,
     };
 
+    // Interactive barometric boiler tubes linked directly to Node A & Node B
+    const boilerA = tubes.find((t) => t.side === -1 && t.hasGauge) || tubes[1];
+    const boilerB = tubes.find((t) => t.side === 1 && t.hasGauge) || tubes[9];
+    const boilers = [
+      { id: "A", label: "BOILER A", keyHint: "Q / Click", tube: boilerA, node: nodeA, color: "#68d6e0" },
+      { id: "B", label: "BOILER B", keyHint: "R / Click", tube: boilerB, node: nodeB, color: "#f4ad52" },
+    ];
+
     return {
       w,
       h,
@@ -375,6 +383,7 @@
       walkwayBottomHalf,
       shafts,
       tubes,
+      boilers,
       nodes: [nodeA, nodeB],
       malletStations,
       interactionArea,
@@ -1910,6 +1919,12 @@
     // Mallet striker animations & last triggered pitch index
     malletStrikes: { A: 0, B: 0 },
     lastPitchIndex: { A: -1, B: -1 },
+    // Interactive barometric boiler state (heat 0-100%, pressure kPa)
+    boilerHeat: { A: 28, B: 34 },
+    boilerPressure: { A: 98.4, B: 99.1 },
+    hoveredBoiler: null,
+    activeBoilingId: null,
+    boilerBubbles: { A: [], B: [] },
     // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
     activeStationIndex: 1,
     playerX: 0,
@@ -2103,6 +2118,68 @@
         if (Math.hypot(dx, dy) <= 28 * layout.scale) {
           state.hoveredNode = node.id;
           break;
+        }
+      }
+    }
+
+    // Hover detection for interactive barometric boiler tubes
+    state.hoveredBoiler = null;
+    if (layout && input.mouse.inside && layout.boilers) {
+      for (const b of layout.boilers) {
+        const t = b.tube;
+        const pad = 16 * layout.scale;
+        if (
+          input.mouse.x >= t.x - t.w * 0.5 - pad &&
+          input.mouse.x <= t.x + t.w * 0.5 + pad &&
+          input.mouse.y >= t.topY &&
+          input.mouse.y <= t.bottomY + 12 * layout.scale
+        ) {
+          state.hoveredBoiler = b.id;
+          break;
+        }
+      }
+    }
+
+    // Boil & cool barometric tubes (hold Q/R, hold B at node, or hold mouse on tube)
+    const heatA =
+      input.keyboard.isDown("KeyQ") ||
+      (input.keyboard.isDown("KeyB") && state.activeStationIndex === 0) ||
+      (input.mouse.isDown(0) && state.hoveredBoiler === "A");
+    const heatB =
+      input.keyboard.isDown("KeyR") ||
+      (input.keyboard.isDown("KeyB") && state.activeStationIndex === 2) ||
+      (input.mouse.isDown(0) && state.hoveredBoiler === "B");
+
+    state.activeBoilingId = heatA ? "A" : heatB ? "B" : null;
+
+    for (const [id, heating] of [["A", heatA], ["B", heatB]]) {
+      const rate = heating ? 44 : -14;
+      state.boilerHeat[id] = Math.max(0, Math.min(100, state.boilerHeat[id] + rate * dt));
+      // Map heat (0-100) + node elevation offset to live barometric pressure (90-108 kPa)
+      const elevOffset = (100 - state.nodeElevations[id]) * 0.04;
+      const targetPressure = 91.5 + (state.boilerHeat[id] / 100) * 14.2 + elevOffset;
+      state.boilerPressure[id] += (targetPressure - state.boilerPressure[id]) * (1 - Math.exp(-3.2 * dt));
+
+      // Gently nudge connected elevation reading while actively boiling
+      if (heating && state.boilerHeat[id] > 55) {
+        const boost = (state.boilerHeat[id] - 55) * 0.12 * dt;
+        state.nodeElevations[id] = Math.min(100, state.nodeElevations[id] + boost);
+      }
+
+      // Spawn rising boil bubbles when hot
+      const bubbles = state.boilerBubbles[id];
+      if (state.boilerHeat[id] > 32 && Math.random() < (state.boilerHeat[id] / 100) * 0.55) {
+        bubbles.push({
+          xOff: (Math.random() - 0.5) * 0.65,
+          progress: 0,
+          speed: 0.45 + Math.random() * 0.65,
+          r: 1.4 + Math.random() * 2.2,
+        });
+      }
+      for (let i = bubbles.length - 1; i >= 0; i--) {
+        bubbles[i].progress += bubbles[i].speed * dt;
+        if (bubbles[i].progress >= 1) {
+          bubbles.splice(i, 1);
         }
       }
     }
@@ -2332,17 +2409,21 @@
       const glassTop = tube.topY + h * 0.14;
       const glassH = h * 0.72;
 
+      const isCyan = tube.fluid === "cyan";
+      const boilerMatch = L.boilers && L.boilers.find((b) => b.tube === tube);
+      const heatRatio = boilerMatch ? state.boilerHeat[boilerMatch.id] / 100 : null;
       const level = Math.max(
         0.16,
         Math.min(
-          0.9,
-          0.5 + Math.sin(t * 0.9 + tube.phase) * 0.22 + Math.sin(t * 1.9 + tube.phase * 0.7) * 0.06 + mouseFactor * 0.22
+          0.92,
+          heatRatio !== null
+            ? 0.22 + heatRatio * 0.66 + Math.sin(t * (2.5 + heatRatio * 6) + tube.phase) * (0.015 + heatRatio * 0.02)
+            : 0.5 + Math.sin(t * 0.9 + tube.phase) * 0.22 + Math.sin(t * 1.9 + tube.phase * 0.7) * 0.06 + mouseFactor * 0.22
         )
       );
       const fluidH = glassH * level;
       const fluidY = glassTop + glassH - fluidH;
 
-      const isCyan = tube.fluid === "cyan";
       const fGrad = ctx.createLinearGradient(0, fluidY, 0, glassTop + glassH);
       if (isCyan) {
         fGrad.addColorStop(0, "#b8f8ff");
@@ -2468,6 +2549,91 @@
   // ---------------------------------------------------------------------------
   // Single-Screen Gameplay Layout Overlays (Network, Nodes, Mallet Stations, Zone)
   // ---------------------------------------------------------------------------
+  function drawInteractiveBoilers(L) {
+    if (!L.boilers) return;
+    const { scale } = L;
+    const t = state.elapsed;
+
+    for (const b of L.boilers) {
+      const tube = b.tube;
+      const heat = state.boilerHeat[b.id];
+      const pressure = state.boilerPressure[b.id];
+      const boiling = heat > 48;
+      const isHovered = state.hoveredBoiler === b.id;
+      const h = tube.bottomY - tube.topY;
+      const glassW = tube.w * 0.46;
+      const glassTop = tube.topY + h * 0.14;
+      const glassH = h * 0.72;
+      const heatRatio = heat / 100;
+      const level = Math.max(0.22, Math.min(0.92, 0.22 + heatRatio * 0.66));
+      const fluidY = glassTop + glassH * (1 - level);
+
+      ctx.save();
+
+      // Luminous connector line linking boiler pressure reading to its hypsometer node
+      const nodeY = getNodeY(b.node, state.displayElevations[b.id]);
+      ctx.strokeStyle = boiling ? `${b.color}cc` : `${b.color}55`;
+      ctx.lineWidth = (boiling ? 2.2 : 1.3) * scale;
+      ctx.setLineDash([4 * scale, 5 * scale]);
+      ctx.beginPath();
+      ctx.moveTo(tube.x, fluidY);
+      ctx.lineTo(b.node.stationX, nodeY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Rising boiling bubbles inside the glass column
+      for (const bub of state.boilerBubbles[b.id]) {
+        const bx = tube.x + bub.xOff * glassW;
+        const by = glassTop + glassH - bub.progress * (glassTop + glassH - fluidY);
+        ctx.fillStyle = `rgba(255, 250, 232, ${0.75 * (1 - bub.progress * 0.5)})`;
+        ctx.beginPath();
+        ctx.arc(bx, by, bub.r * scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Burner flame glow beneath tube when heated
+      if (heat > 12) {
+        const flameR = (10 + heatRatio * 18 + Math.sin(t * 14 + (b.id === "A" ? 0 : 2)) * 3) * scale;
+        const flameY = tube.bottomY - 6 * scale;
+        ctx.globalCompositeOperation = "screen";
+        const fGrad = ctx.createRadialGradient(tube.x, flameY, 1, tube.x, flameY, flameR);
+        fGrad.addColorStop(0, boiling ? "rgba(130, 238, 255, 0.9)" : "rgba(255, 204, 112, 0.8)");
+        fGrad.addColorStop(0.45, "rgba(244, 128, 48, 0.5)");
+        fGrad.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = fGrad;
+        ctx.beginPath();
+        ctx.arc(tube.x, flameY, flameR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalCompositeOperation = "source-over";
+      }
+
+      // Crisp boiler readout badge above the tube cap
+      const badgeW = 84 * scale;
+      const badgeH = 38 * scale;
+      const bx = tube.x - badgeW * 0.5;
+      const by = tube.topY - badgeH - 18 * scale;
+
+      ctx.fillStyle = "rgba(10, 12, 18, 0.88)";
+      ctx.strokeStyle = isHovered || boiling ? b.color : "rgba(217, 164, 91, 0.45)";
+      ctx.lineWidth = (isHovered || boiling ? 1.8 : 1.2) * scale;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, badgeW, badgeH, 6 * scale);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = boiling ? "#9ff3fa" : b.color;
+      ctx.font = `700 ${Math.max(8, Math.round(9.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(boiling ? `${b.label} · BOIL` : `${b.label} (${b.keyHint})`, tube.x, by + 11 * scale);
+      ctx.fillStyle = "#f3ece2";
+      ctx.font = `600 ${Math.max(9, Math.round(10.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(`${pressure.toFixed(1)} kPa`, tube.x, by + 26 * scale);
+
+      ctx.restore();
+    }
+  }
+
   function drawMeasurementNetworkAndNodes(L) {
     const { scale, nodes, hub } = L;
     const nodeA = nodes[0];
@@ -3106,6 +3272,7 @@
     // 2. Animated background instruments & upper atmosphere (strictly behind stage/wings)
     drawDynamicBarometricTubes(layout);
     drawDynamicMeasurementShafts(layout);
+    drawInteractiveBoilers(layout);
     drawDynamicBackAtmosphere(layout);
 
     // 3. Cached foreground stage (walkway, wooden marimba platform, decorative percussion, lantern stands)
