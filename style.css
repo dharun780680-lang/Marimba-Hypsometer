@@ -7,8 +7,8 @@
 }
 
 :root {
-  --bg-deep: #151110;
-  --bg-frame: #1e1815;
+  --bg-deep: #090b10;
+  --bg-frame: #131116;
   --accent-brass: #d9a45b;
   --text-light: #f3ece2;
 }
@@ -32,7 +32,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(circle at 50% 40%, #261d19 0%, var(--bg-deep) 72%);
+  background: radial-gradient(circle at 50% 35%, #171520 0%, var(--bg-deep) 78%);
 }
 
 #game-canvas {
