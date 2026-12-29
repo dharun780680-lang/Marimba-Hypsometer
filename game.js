@@ -1819,12 +1819,65 @@
     ripples: [],
     // Gameplay layout state: two hypsometer nodes (0-100m) & network pulse
     nodeElevations: { A: 38, B: 66 },
+    displayElevations: { A: 38, B: 66 },
     targetElevation: 52,
     draggingStation: null,
     hoveredStation: null,
+    hoveredNode: null,
     networkPulse: 0,
     networkPulses: [],
+    // Player interaction system: 0 = Mallet A / Node A, 1 = Center Marimba, 2 = Mallet B / Node B
+    activeStationIndex: 1,
+    playerX: 0,
+    playerY: 0,
+    playerInitialized: false,
+    playerBob: 0,
+    interactFlash: 0,
+    feedbacks: [],
   };
+
+  function getStationAnchor(L, idx) {
+    if (idx === 0) {
+      const st = L.malletStations[0];
+      return { x: st.x, y: st.bottomY + 46 * L.scale, label: "NODE A / MALLET A", nodeId: "A" };
+    }
+    if (idx === 2) {
+      const st = L.malletStations[1];
+      return { x: st.x, y: st.bottomY + 46 * L.scale, label: "NODE B / MALLET B", nodeId: "B" };
+    }
+    return { x: L.interactionArea.cx, y: L.interactionArea.y + L.interactionArea.h + 38 * L.scale, label: "CENTER MARIMBA", nodeId: null };
+  }
+
+  function addFeedback(x, y, text, color = "#ffe09a") {
+    state.feedbacks.push({ x, y, text, color, life: 1 });
+  }
+
+  function triggerStationInteraction(L, idx) {
+    state.interactFlash = 1;
+    const anchor = getStationAnchor(L, idx);
+    if (idx === 0) {
+      emitNetworkPulse("A");
+      const ny = getNodeY(L.nodes[0], state.nodeElevations.A);
+      state.ripples.push({ x: L.nodes[0].stationX, y: ny, life: 1, isBar: true });
+      addFeedback(L.nodes[0].stationX, ny - 26 * L.scale, `NODE A · ${Math.round(state.nodeElevations.A)}m`, "#9ff3fa");
+    } else if (idx === 2) {
+      emitNetworkPulse("B");
+      const ny = getNodeY(L.nodes[1], state.nodeElevations.B);
+      state.ripples.push({ x: L.nodes[1].stationX, y: ny, life: 1, isBar: true });
+      addFeedback(L.nodes[1].stationX, ny - 26 * L.scale, `NODE B · ${Math.round(state.nodeElevations.B)}m`, "#ffe09a");
+    } else {
+      emitNetworkPulse("A");
+      emitNetworkPulse("B");
+      state.ripples.push({ x: L.interactionArea.cx, y: L.interactionArea.cy, life: 1, isBar: true });
+      const synced = Math.abs(state.nodeElevations.A - state.nodeElevations.B) <= 4;
+      addFeedback(
+        anchor.x,
+        L.interactionArea.y - 12 * L.scale,
+        synced ? "NETWORK SYNCED!" : "CALIBRATION PULSE",
+        synced ? "#6ee7b7" : "#f1cf8a"
+      );
+    }
+  }
 
   function getNodeY(node, elev) {
     const t = Math.max(0, Math.min(1, elev / 100));
@@ -1862,32 +1915,90 @@
 
     state.elapsed += dt;
 
-    // Keyboard controls for adjustable mallet stations
-    const adjustSpeed = 42;
-    if (input.keyboard.isDown("KeyW")) {
-      state.nodeElevations.A = Math.min(100, state.nodeElevations.A + adjustSpeed * dt);
-    }
-    if (input.keyboard.isDown("KeyS")) {
-      state.nodeElevations.A = Math.max(0, state.nodeElevations.A - adjustSpeed * dt);
-    }
-    if (input.keyboard.isDown("ArrowUp")) {
-      state.nodeElevations.B = Math.min(100, state.nodeElevations.B + adjustSpeed * dt);
-    }
-    if (input.keyboard.isDown("ArrowDown")) {
-      state.nodeElevations.B = Math.max(0, state.nodeElevations.B - adjustSpeed * dt);
+    // Smoothly initialize & move player avatar between stations
+    if (layout) {
+      const targetAnchor = getStationAnchor(layout, state.activeStationIndex);
+      if (!state.playerInitialized) {
+        state.playerX = targetAnchor.x;
+        state.playerY = targetAnchor.y;
+        state.playerInitialized = true;
+      }
+
+      // Keyboard navigation between stations (A/D or Left/Right)
+      if (input.keyboard.wasPressed("KeyA") || input.keyboard.wasPressed("ArrowLeft")) {
+        state.activeStationIndex = Math.max(0, state.activeStationIndex - 1);
+        state.playerBob = 1;
+      }
+      if (input.keyboard.wasPressed("KeyD") || input.keyboard.wasPressed("ArrowRight")) {
+        state.activeStationIndex = Math.min(2, state.activeStationIndex + 1);
+        state.playerBob = 1;
+      }
+
+      const activeAnchor = getStationAnchor(layout, state.activeStationIndex);
+      const followRate = 1 - Math.exp(-10 * dt);
+      state.playerX += (activeAnchor.x - state.playerX) * followRate;
+      state.playerY += (activeAnchor.y - state.playerY) * followRate;
+
+      // Keyboard elevation adjustment for the active station
+      const adjustSpeed = 42;
+      if (state.activeStationIndex === 0) {
+        if (input.keyboard.isDown("KeyW") || input.keyboard.isDown("ArrowUp")) {
+          state.nodeElevations.A = Math.min(100, state.nodeElevations.A + adjustSpeed * dt);
+        }
+        if (input.keyboard.isDown("KeyS") || input.keyboard.isDown("ArrowDown")) {
+          state.nodeElevations.A = Math.max(0, state.nodeElevations.A - adjustSpeed * dt);
+        }
+      } else if (state.activeStationIndex === 2) {
+        if (input.keyboard.isDown("KeyW") || input.keyboard.isDown("ArrowUp")) {
+          state.nodeElevations.B = Math.min(100, state.nodeElevations.B + adjustSpeed * dt);
+        }
+        if (input.keyboard.isDown("KeyS") || input.keyboard.isDown("ArrowDown")) {
+          state.nodeElevations.B = Math.max(0, state.nodeElevations.B - adjustSpeed * dt);
+        }
+      } else {
+        // At center station, W/S still tune Node A and ArrowUp/ArrowDown tune Node B
+        if (input.keyboard.isDown("KeyW")) {
+          state.nodeElevations.A = Math.min(100, state.nodeElevations.A + adjustSpeed * dt);
+        }
+        if (input.keyboard.isDown("KeyS")) {
+          state.nodeElevations.A = Math.max(0, state.nodeElevations.A - adjustSpeed * dt);
+        }
+        if (input.keyboard.isDown("ArrowUp")) {
+          state.nodeElevations.B = Math.min(100, state.nodeElevations.B + adjustSpeed * dt);
+        }
+        if (input.keyboard.isDown("ArrowDown")) {
+          state.nodeElevations.B = Math.max(0, state.nodeElevations.B - adjustSpeed * dt);
+        }
+      }
+
+      // Keyboard interaction (E, Enter, or Space)
+      if (
+        input.keyboard.wasPressed("Space") ||
+        input.keyboard.wasPressed("KeyE") ||
+        input.keyboard.wasPressed("Enter")
+      ) {
+        triggerStationInteraction(layout, state.activeStationIndex);
+      }
     }
 
-    // Spacebar sends a calibration pulse through the measurement network
-    if (input.keyboard.wasPressed("Space")) {
-      emitNetworkPulse("A");
-      emitNetworkPulse("B");
-      if (layout) {
-        state.ripples.push({
-          x: layout.interactionArea.cx,
-          y: layout.interactionArea.cy,
-          life: 1,
-          isBar: true,
-        });
+    // Smooth visual interpolation for node elevations
+    const elevEase = 1 - Math.exp(-12 * dt);
+    state.displayElevations.A += (state.nodeElevations.A - state.displayElevations.A) * elevEase;
+    state.displayElevations.B += (state.nodeElevations.B - state.displayElevations.B) * elevEase;
+    state.playerBob = Math.max(0, state.playerBob - dt * 4);
+    state.interactFlash = Math.max(0, state.interactFlash - dt * 2.5);
+
+    // Hover detection for hypsometer nodes
+    state.hoveredNode = null;
+    if (layout && input.mouse.inside) {
+      for (const node of layout.nodes) {
+        const ny = getNodeY(node, state.displayElevations[node.id]);
+        const dx = input.mouse.x - node.stationX;
+        const dy = input.mouse.y - ny;
+        if (Math.hypot(dx, dy) <= 28 * layout.scale) {
+          state.hoveredNode = node.id;
+          break;
+        }
       }
     }
 
@@ -1908,8 +2019,14 @@
       }
     }
 
-    if (input.mouse.wasPressed(0) && state.hoveredStation) {
+    if (input.mouse.wasPressed(0) && state.hoveredStation && layout) {
       state.draggingStation = state.hoveredStation;
+      state.activeStationIndex = state.hoveredStation === "A" ? 0 : 2;
+      state.interactFlash = 0.6;
+    } else if (input.mouse.wasPressed(0) && state.hoveredNode && layout) {
+      const idx = state.hoveredNode === "A" ? 0 : 2;
+      state.activeStationIndex = idx;
+      triggerStationInteraction(layout, idx);
     }
     if (!input.mouse.isDown(0)) {
       state.draggingStation = null;
@@ -1939,7 +2056,7 @@
       }
     }
 
-    // Decay bar resonance energies & network pulse
+    // Decay bar resonance energies, network pulse & floating feedback
     for (let i = 0; i < state.barEnergies.length; i++) {
       state.barEnergies[i] = Math.max(0, state.barEnergies[i] - dt * 2.1);
     }
@@ -1952,11 +2069,21 @@
       }
     }
 
+    for (let i = state.feedbacks.length - 1; i >= 0; i--) {
+      state.feedbacks[i].life -= dt * 0.95;
+      state.feedbacks[i].y -= 24 * dt;
+      if (state.feedbacks[i].life <= 0) {
+        state.feedbacks.splice(i, 1);
+      }
+    }
+
     // Acoustic ripple on click
-    if (input.mouse.wasPressed(0) && !state.draggingStation) {
-      if (state.hoveredBarIndex >= 0) {
+    if (input.mouse.wasPressed(0) && !state.draggingStation && !state.hoveredNode) {
+      if (state.hoveredBarIndex >= 0 && layout) {
         state.barEnergies[state.hoveredBarIndex] = 1;
+        state.activeStationIndex = 1;
         emitNetworkPulse(state.hoveredBarIndex < CONFIG.marimbaBarCount / 2 ? "A" : "B");
+        addFeedback(input.mouse.x, input.mouse.y - 18 * layout.scale, "RESONANCE", "#ffe09a");
       }
       state.ripples.push({
         x: input.mouse.x,
@@ -2629,6 +2756,78 @@
     ctx.restore();
   }
 
+  function drawPlayerAvatarAndFeedback(L) {
+    const { scale } = L;
+    const anchor = getStationAnchor(L, state.activeStationIndex);
+    const bobOffset = Math.sin(state.playerBob * Math.PI) * -6 * scale + Math.sin(state.elapsed * 3.2) * 2 * scale;
+    const px = state.playerX;
+    const py = state.playerY + bobOffset;
+
+    ctx.save();
+
+    // Grounded active-station glow
+    ctx.globalCompositeOperation = "screen";
+    const glowR = (30 + state.interactFlash * 16) * scale;
+    const glow = ctx.createRadialGradient(px, state.playerY + 4 * scale, 2, px, state.playerY + 4 * scale, glowR);
+    glow.addColorStop(0, `rgba(255, 224, 148, ${0.42 + state.interactFlash * 0.35})`);
+    glow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.ellipse(px, state.playerY + 4 * scale, glowR, glowR * 0.38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Diamond brass player focus indicator
+    ctx.save();
+    ctx.translate(px, py);
+    const r = (9 + state.interactFlash * 3) * scale;
+    ctx.fillStyle = state.interactFlash > 0.2 ? "#fff4cf" : "#f1cf8a";
+    ctx.strokeStyle = "#18120e";
+    ctx.lineWidth = 2 * scale;
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r * 0.78, 0);
+    ctx.lineTo(0, r);
+    ctx.lineTo(-r * 0.78, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Floating interaction feedback labels
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `700 ${Math.max(10, Math.round(11.5 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    for (const fb of state.feedbacks) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, fb.life));
+      ctx.fillStyle = fb.color;
+      ctx.fillText(fb.text, fb.x, fb.y);
+    }
+    ctx.restore();
+
+    // Bottom-center compact control prompt for active station
+    ctx.save();
+    const prompt = `${anchor.label}  ·  A/D: Switch Station  ·  W/S: Adjust  ·  E / Space: Interact`;
+    ctx.font = `500 ${Math.max(9, Math.round(11 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+    const pw = Math.min(L.w - 32, ctx.measureText(prompt).width + 24);
+    const ph = 26;
+    const bx = L.cx - pw * 0.5;
+    const by = L.h - ph - 14;
+    ctx.fillStyle = "rgba(10, 12, 18, 0.78)";
+    ctx.strokeStyle = "rgba(217, 164, 91, 0.42)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, pw, ph, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "rgba(243, 236, 226, 0.88)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(prompt, L.cx, by + ph * 0.5, pw - 16);
+    ctx.restore();
+  }
+
   function drawRipplesAndReticle() {
     for (const r of state.ripples) {
       const radius = 10 + (1 - r.life) * (r.isBar ? 78 : 52);
@@ -2759,6 +2958,7 @@
     drawPlayerInteractionArea(layout);
     drawMalletStations(layout);
     drawMeasurementNetworkAndNodes(layout);
+    drawPlayerAvatarAndFeedback(layout);
     drawDynamicLanternGlows(layout);
     drawDynamicFrontAtmosphere(layout);
     drawRipplesAndReticle();
