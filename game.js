@@ -365,6 +365,12 @@
       { id: "B", label: "BOILER B", keyHint: "R / Click", tube: boilerB, node: nodeB, color: "#f4ad52" },
     ];
 
+    // Additional outer hypsometer nodes (activated in Level 2 advanced amphitheater)
+    const outerNodes = [
+      { id: "C", label: "NODE C", shaft: shafts[0], stationX: shafts[0].x + shafts[0].w * 0.5, railTop: shafts[0].y + 24 * scale, railBottom: shafts[0].y + shafts[0].h - 24 * scale, color: "#7ce3c4", accent: "#c7f9e5" },
+      { id: "D", label: "NODE D", shaft: shafts[3], stationX: shafts[3].x + shafts[3].w * 0.5, railTop: shafts[3].y + 24 * scale, railBottom: shafts[3].y + shafts[3].h - 24 * scale, color: "#f78954", accent: "#ffd6ba" },
+    ];
+
     return {
       w,
       h,
@@ -385,6 +391,7 @@
       tubes,
       boilers,
       nodes: [nodeA, nodeB],
+      outerNodes,
       malletStations,
       interactionArea,
       hub: {
@@ -3840,6 +3847,71 @@
     ctx.restore();
   }
 
+  function drawLevel2AdvancedNetwork(L) {
+    if (state.level < 2 || !L.outerNodes) return;
+    const { scale, nodes, outerNodes, cx, walkwayTopY, walkwayBottomY, walkwayTopHalf, walkwayBottomHalf } = L;
+    const t = state.elapsed;
+
+    ctx.save();
+    // Extended walkway perspective chevrons for deeper central aisle feel
+    for (let i = 1; i <= 5; i++) {
+      const p = Math.pow(i / 5.5, 1.32);
+      const y = walkwayTopY + (walkwayBottomY - walkwayTopY) * p;
+      const hw = (walkwayTopHalf + (walkwayBottomHalf - walkwayTopHalf) * p) * 0.28;
+      ctx.strokeStyle = `rgba(241, 207, 138, ${0.14 + (1 - p) * 0.14})`;
+      ctx.lineWidth = 1.4 * scale;
+      ctx.beginPath();
+      ctx.moveTo(cx - hw, y + 6 * scale);
+      ctx.lineTo(cx, y - 4 * scale);
+      ctx.lineTo(cx + hw, y + 6 * scale);
+      ctx.stroke();
+    }
+
+    // Connected outer hypsometer nodes (C -> A, D -> B) on the additional vertical shafts
+    const pairs = [
+      { outer: outerNodes[0], inner: nodes[0], innerElev: state.displayElevations.A, phase: 0.4 },
+      { outer: outerNodes[1], inner: nodes[1], innerElev: state.displayElevations.B, phase: 2.2 },
+    ];
+    for (const pair of pairs) {
+      const o = pair.outer;
+      const iNode = pair.inner;
+      const outerElev = Math.max(12, Math.min(92, pair.innerElev + Math.sin(t * 0.72 + pair.phase) * 14));
+      const oy = getNodeY(o, outerElev);
+      const iy = getNodeY(iNode, pair.innerElev);
+
+      // Telemetry arc linking outer shaft node to inner shaft node
+      ctx.strokeStyle = `${o.color}66`;
+      ctx.lineWidth = 1.8 * scale;
+      ctx.setLineDash([4 * scale, 5 * scale]);
+      ctx.beginPath();
+      ctx.moveTo(o.stationX, oy);
+      ctx.quadraticCurveTo((o.stationX + iNode.stationX) * 0.5, Math.min(oy, iy) - 24 * scale, iNode.stationX, iy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Outer node core housing
+      ctx.fillStyle = "#14131a";
+      ctx.strokeStyle = o.accent;
+      ctx.lineWidth = 2 * scale;
+      ctx.beginPath();
+      ctx.arc(o.stationX, oy, 10 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = o.color;
+      ctx.beginPath();
+      ctx.arc(o.stationX, oy, 4 * scale, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Compact outer node label
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = o.accent;
+      ctx.font = `700 ${Math.max(8, Math.round(9 * scale))}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(`${o.label} ${Math.round(outerElev)}m`, o.stationX, oy - 14 * scale);
+    }
+    ctx.restore();
+  }
+
   function drawSentriesOnWalkway(L) {
     const { cx, scale, walkwayTopY, walkwayBottomY, walkwayTopHalf, walkwayBottomHalf } = L;
 
@@ -4176,6 +4248,7 @@
     drawPlayerInteractionArea(layout);
     drawMalletStations(layout);
     drawMeasurementNetworkAndNodes(layout);
+    drawLevel2AdvancedNetwork(layout);
     if (state.sentriesEnabled) {
       drawSentriesOnWalkway(layout);
     }
